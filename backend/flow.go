@@ -41,16 +41,19 @@ type FlowConfig struct {
 
 // Flow advances sessions. It holds no state of its own besides a per-session
 // lock: every step is driven by the frontend polling the status endpoint, so
-// any instance can pick up any session and nothing runs in the background.
+// any instance can pick up any session. The one thing that runs in the
+// background is Sweep, which cleans up after sessions that were abandoned.
 type Flow struct {
 	config FlowConfig
 	client enablenow.Client
-	now    func() time.Time
-	locks  [64]sync.Mutex
+	// users tracks the enablenow users to delete; nil to not track them.
+	users UserTracker
+	now   func() time.Time
+	locks [64]sync.Mutex
 }
 
-func NewFlow(config FlowConfig, client enablenow.Client) *Flow {
-	return &Flow{config: config, client: client, now: time.Now}
+func NewFlow(config FlowConfig, client enablenow.Client, users UserTracker) *Flow {
+	return &Flow{config: config, client: client, users: users, now: time.Now}
 }
 
 // lock serializes Advance calls for one session within this instance, so two
@@ -372,6 +375,56 @@ func countUncategorized(transactions []enablenow.Transaction) int {
 	return n
 }
 
+// UserTracker remembers which enablenow users still have to be deleted.
+type UserTracker interface {
+	TrackUser(userId string, deadline time.Time) error
+	UntrackUser(userId string) error
+	DueUsers(now time.Time) ([]string, error)
+}
+
+// UserGracePeriod is how long after its session expired an enablenow user is
+// deleted by Sweep at the latest.
+const UserGracePeriod = time.Minute
+
+// track makes sure the session's enablenow user is deleted even when the
+// session is abandoned: Sweep deletes it once the session has expired.
+func (f *Flow) track(session *Session) {
+	if !f.config.DeleteConsent || f.users == nil || session.UserId == "" {
+		return
+	}
+	if err := f.users.TrackUser(session.UserId, session.CreatedAt.Add(SessionTTL+UserGracePeriod)); err != nil {
+		slog.Error("failed to track enablenow user", "error", err, "user", logging.MaskIdentifier(session.UserId))
+	}
+}
+
+// Sweep deletes the enablenow users of sessions that expired without being
+// finished or cancelled, and with them their consents and bank data. It
+// returns how many users it deleted.
+func (f *Flow) Sweep(ctx context.Context) int {
+	if f.users == nil {
+		return 0
+	}
+	due, err := f.users.DueUsers(f.now())
+	if err != nil {
+		slog.Error("failed to list enablenow users to delete", "error", err)
+		return 0
+	}
+	deleted := 0
+	for _, userId := range due {
+		if err := f.client.DeleteUser(ctx, userId); err != nil && !enablenow.IsNotFound(err) {
+			// stays tracked, so the next sweep tries again
+			slog.Error("failed to delete enablenow user of an abandoned session", "error", err, "user", logging.MaskIdentifier(userId))
+			continue
+		}
+		if err := f.users.UntrackUser(userId); err != nil {
+			slog.Error("failed to untrack enablenow user", "error", err)
+		}
+		slog.Info("deleted enablenow user of an abandoned session", "user", logging.MaskIdentifier(userId))
+		deleted++
+	}
+	return deleted
+}
+
 // cleanup deletes the enablenow user, and with it every consent and all bank
 // data, once it is no longer needed, so the bank data does not outlive the
 // issuance flow.
@@ -380,8 +433,14 @@ func (f *Flow) cleanup(ctx context.Context, session *Session) {
 		return
 	}
 	if err := f.client.DeleteUser(ctx, session.UserId); err != nil && !enablenow.IsNotFound(err) {
+		// it stays tracked, so Sweep tries again
 		slog.Error("failed to delete enablenow user", "error", err, "user", logging.MaskIdentifier(session.UserId))
 		return
+	}
+	if f.users != nil {
+		if err := f.users.UntrackUser(session.UserId); err != nil {
+			slog.Error("failed to untrack enablenow user", "error", err)
+		}
 	}
 	slog.Info("deleted enablenow user", "user", logging.MaskIdentifier(session.UserId))
 }

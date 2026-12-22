@@ -32,6 +32,8 @@ type Client interface {
 	GetConsent(ctx context.Context, consentId string) (*Consent, error)
 	DeleteConsent(ctx context.Context, consentId string) error
 	ListAccounts(ctx context.Context, consentId string) ([]Account, error)
+	// ListProviders returns the banks that are enabled for this client.
+	ListProviders(ctx context.Context) ([]Provider, error)
 	// ListTransactions returns all transactions of the consent booked in
 	// [from, to), following pagination.
 	ListTransactions(ctx context.Context, consentId string, from, to time.Time) ([]Transaction, error)
@@ -304,6 +306,32 @@ func (c *HttpClient) ListAccounts(ctx context.Context, consentId string) ([]Acco
 		return nil, err
 	}
 	return accounts, nil
+}
+
+func (c *HttpClient) ListProviders(ctx context.Context) ([]Provider, error) {
+	var providers []Provider
+	if err := c.do(ctx, http.MethodGet, "/Providers", nil, nil, &providers); err != nil {
+		return nil, err
+	}
+	return providers, nil
+}
+
+// ListConsents returns every consent of this client, whatever its status.
+// It is meant for operators, to check that no consents are left behind.
+func (c *HttpClient) ListConsents(ctx context.Context) ([]Consent, error) {
+	var all []Consent
+	for page := 1; page <= maxPages; page++ {
+		var consents []Consent
+		query := url.Values{"PageNumber": {fmt.Sprint(page)}, "PageSize": {"100"}}
+		if err := c.do(ctx, http.MethodGet, "/v2/consents", query, nil, &consents); err != nil {
+			return nil, err
+		}
+		all = append(all, consents...)
+		if len(consents) < 100 {
+			return all, nil
+		}
+	}
+	return nil, fmt.Errorf("consents exceed %d pages", maxPages)
 }
 
 type transactionsPage struct {

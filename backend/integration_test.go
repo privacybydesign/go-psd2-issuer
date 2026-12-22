@@ -51,7 +51,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		DeleteConsent:      true,
 		StepTimeout:        time.Minute,
 		MaxTransientErrors: 3,
-	}, fake)
+	}, fake, storage)
 
 	state := &ServerState{
 		irmaServerURL:    "http://irma.example",
@@ -154,6 +154,17 @@ func (e *testEnv) session(t *testing.T) *Session {
 	return nil
 }
 
+// fakeBank is a bank of the fake client as the status response shows it.
+func fakeBank(id int, provider, status string) BankStatus {
+	providers, _ := enablenow.NewFakeClient().ListProviders(context.Background())
+	for _, p := range providers {
+		if p.ProviderKey == provider {
+			return BankStatus{Id: id, Provider: provider, Name: p.Name, LogoUrl: p.LogoUrl, Status: status}
+		}
+	}
+	return BankStatus{Id: id, Provider: provider, Status: status}
+}
+
 func (e *testEnv) status(t *testing.T) StatusResponse {
 	t.Helper()
 	resp, body := e.do(t, http.MethodGet, "/api/session/status", nil)
@@ -176,7 +187,7 @@ func TestFullIssuanceFlow(t *testing.T) {
 	status := env.consent(t, consentId, state)
 	// the user can connect another bank or continue
 	require.Equal(t, StatusAwaitingConsent, status.Status)
-	require.Equal(t, []BankStatus{{Provider: "fake-bank", Status: ConsentPending}}, status.Banks)
+	require.Equal(t, []BankStatus{fakeBank(0, "fake-bank", ConsentPending)}, status.Banks)
 
 	// posting the same consent again (page reload) is fine
 	status = env.consent(t, consentId, state)
@@ -189,7 +200,7 @@ func TestFullIssuanceFlow(t *testing.T) {
 	status = env.status(t)
 	require.Equal(t, StatusReady, status.Status, status.Error)
 	require.Len(t, status.Credentials, len(credentials.AllKeys)+1) // two bank accounts
-	require.Equal(t, []BankStatus{{Provider: "fake-bank", Status: ConsentReady}}, status.Banks)
+	require.Equal(t, []BankStatus{fakeBank(0, "fake-bank", ConsentReady)}, status.Banks)
 
 	// the enablenow user and its bank data are deleted once the credentials
 	// are computed
@@ -281,7 +292,7 @@ func TestMultiBankIssuanceFlow(t *testing.T) {
 	require.NotEqual(t, first, second)
 	status := env.consent(t, second, state2)
 	require.Equal(t, StatusAwaitingConsent, status.Status)
-	require.Equal(t, []BankStatus{{Provider: "fake-bank", Status: ConsentPending}, {Provider: "fake-bank-2", Status: ConsentPending}}, status.Banks)
+	require.Equal(t, []BankStatus{fakeBank(0, "fake-bank", ConsentPending), fakeBank(1, "fake-bank-2", ConsentPending)}, status.Banks)
 
 	env.finish(t)
 	status = env.status(t)
@@ -363,6 +374,85 @@ func TestInspectingTheCategorization(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, resp.StatusCode)
 }
 
+func TestWithdrawingABank(t *testing.T) {
+	env := newTestEnv(t)
+	first, state := env.start(t)
+	env.consent(t, first, state)
+	second, _ := env.addBank(t)
+	status := env.consent(t, second, state)
+	require.Equal(t, "Fake Bank", status.Banks[0].Name)
+	require.Equal(t, "Fake Bank 2", status.Banks[1].Name)
+	require.NotEmpty(t, status.Banks[1].LogoUrl)
+
+	resp, body := env.do(t, http.MethodPost, "/api/session/remove-bank", RemoveBankPayload{Bank: 7})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(body))
+
+	// the consent is deleted at enablenow and the bank leaves the session
+	resp, body = env.do(t, http.MethodPost, "/api/session/remove-bank", RemoveBankPayload{Bank: status.Banks[0].Id})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	require.NoError(t, json.Unmarshal(body, &status))
+	require.Equal(t, []BankStatus{fakeBank(0, "fake-bank-2", ConsentPending)}, status.Banks)
+	require.Equal(t, []string{first}, env.fake.Deleted)
+	_, err := env.fake.GetConsent(t.Context(), first)
+	require.True(t, enablenow.IsNotFound(err))
+
+	// the analysis runs on the bank that is left
+	env.finish(t)
+	status = env.status(t)
+	require.Equal(t, StatusReady, status.Status, status.Error)
+	require.Equal(t, env.fake.JobRequests[0].ConsentId, second)
+
+	// not while or after the analysis
+	resp, body = env.do(t, http.MethodPost, "/api/session/remove-bank", RemoveBankPayload{Bank: 0})
+	require.Equal(t, http.StatusConflict, resp.StatusCode)
+	require.Equal(t, ErrorInvalidState, string(body))
+}
+
+// A session that is abandoned leaves no bank connection behind: its enablenow
+// user is deleted once the session has expired.
+func TestAbandonedSessionIsSweptAfterItExpires(t *testing.T) {
+	env := newTestEnv(t)
+	consentId, state := env.start(t)
+	env.consent(t, consentId, state)
+	userId := env.session(t).UserId
+
+	now := time.Now()
+	env.state.flow.now = func() time.Time { return now }
+	require.Zero(t, env.state.flow.Sweep(t.Context()))
+	now = now.Add(SessionTTL - time.Minute)
+	require.Zero(t, env.state.flow.Sweep(t.Context()))
+	require.Empty(t, env.fake.DeletedUsers)
+
+	// the user closed the browser; the session expires
+	now = now.Add(3 * time.Minute)
+	require.Equal(t, 1, env.state.flow.Sweep(t.Context()))
+	require.Equal(t, []string{userId}, env.fake.DeletedUsers)
+	_, err := env.fake.GetConsent(t.Context(), consentId)
+	require.True(t, enablenow.IsNotFound(err))
+
+	// and it is done once
+	require.Zero(t, env.state.flow.Sweep(t.Context()))
+}
+
+func TestFinishedAndCancelledSessionsAreNotSwept(t *testing.T) {
+	env := newTestEnv(t)
+	consentId, state := env.start(t)
+	env.consent(t, consentId, state)
+	env.finish(t)
+	require.Equal(t, StatusReady, env.status(t).Status)
+	require.Len(t, env.fake.DeletedUsers, 1)
+
+	// a second session that is cancelled
+	env.start(t)
+	resp, _ := env.do(t, http.MethodDelete, "/api/session", nil)
+	require.Equal(t, http.StatusNoContent, resp.StatusCode)
+	require.Len(t, env.fake.DeletedUsers, 2)
+
+	env.state.flow.now = func() time.Time { return time.Now().Add(2 * SessionTTL) }
+	require.Zero(t, env.state.flow.Sweep(t.Context()))
+	require.Len(t, env.fake.DeletedUsers, 2)
+}
+
 func TestTransactionsAreNotKeptUnlessAsked(t *testing.T) {
 	env := newTestEnv(t)
 	consentId, state := env.start(t)
@@ -389,7 +479,7 @@ func TestOneFailedBankDoesNotFailTheSession(t *testing.T) {
 	env.finish(t)
 	status := env.status(t)
 	require.Equal(t, StatusReady, status.Status, status.Error)
-	require.Equal(t, []BankStatus{{Provider: "fake-bank", Status: ConsentReady}, {Provider: "fake-bank-2", Status: ConsentFailed}}, status.Banks)
+	require.Equal(t, []BankStatus{fakeBank(0, "fake-bank", ConsentReady), fakeBank(1, "fake-bank-2", ConsentFailed)}, status.Banks)
 	require.Len(t, status.Credentials, len(credentials.AllKeys)+1) // two bank accounts at the remaining bank
 }
 

@@ -24,7 +24,14 @@ monthly averages), plus bankaccount. Modeled on go-sms-issuer.
   (`pbdf-staging.pbdf.<key>`). After changing it, update the matching
   `description.xml` files in pbdf-staging, which then needs re-signing.
 - `backend/enablenow/`: API client (`HttpClient`) and `FakeClient`.
-- `backend/flow.go`: poll-driven state machine; no background goroutines.
+- `backend/flow.go`: poll-driven state machine. The only background work is
+  `Flow.Sweep` (every minute, started in `main`), which deletes the enablenow
+  users of sessions that expired unfinished; `handleStart` tracks every user
+  in the session storage and `flow.cleanup` untracks it.
+- `backend/providers.go`: hour-long cache of enablenow's bank list, for the
+  names and logos in the status response. `frontend/src/flow.tsx`: the steps
+  on the home page with their "i" helpers; what they say about where data
+  goes must stay true to the flow (and to `keep_consent`).
 - `backend/rules/` + `backend/verifier.go`: demo verifier. Each law in
   `rules.Laws` lists the attributes it needs; the verifier asks for exactly
   those (all required) plus the date of birth, and the postcode for laws with

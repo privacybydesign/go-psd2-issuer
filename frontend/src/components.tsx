@@ -116,14 +116,35 @@ export function CredentialTitle({ definition }: { definition: CredentialDefiniti
   );
 }
 
-export function BankList({ banks }: { banks: BankStatus[] }) {
+// bankName is the name of a bank as enablenow presents it, or its key.
+export const bankName = (bank: BankStatus) => bank.name || bank.provider;
+
+export function BankLogo({ bank }: { bank: BankStatus | undefined }) {
+  // decorative: the name is always next to it
+  return bank?.logo_url ? <img className="bank-logo" src={bank.logo_url} alt="" /> : <span className="bank-logo" />;
+}
+
+// BankList shows the connected banks; with onRemove each can be withdrawn.
+export function BankList({ banks, onRemove, disabled }: { banks: BankStatus[]; onRemove?: (bank: BankStatus) => void; disabled?: boolean }) {
   const { t } = useTranslation();
   return (
     <ul className="bank-list">
-      {banks.map((bank, i) => (
-        <li key={i} className={`bank bank-${bank.status}`}>
-          <span className="bank-name">{bank.provider}</span>
+      {banks.map((bank) => (
+        <li key={bank.id} className={`bank bank-${bank.status}`}>
+          <BankLogo bank={bank} />
+          <span className="bank-name">{bankName(bank)}</span>
           <span className="bank-status">{t(`bank_status_${bank.status}`)}</span>
+          {onRemove && (
+            <button
+              type="button"
+              className="bank-remove"
+              onClick={() => onRemove(bank)}
+              disabled={disabled}
+              aria-label={t('banks_remove_bank', { bank: bankName(bank) })}
+            >
+              {t('banks_remove')}
+            </button>
+          )}
         </li>
       ))}
     </ul>
@@ -133,7 +154,7 @@ export function BankList({ banks }: { banks: BankStatus[] }) {
 // FailedBanksAlert names the banks whose data is missing from the analysis.
 export function FailedBanksAlert({ banks }: { banks: BankStatus[] | undefined }) {
   const { t } = useTranslation();
-  const failed = (banks ?? []).filter((bank) => bank.status === 'failed').map((bank) => bank.provider);
+  const failed = (banks ?? []).filter((bank) => bank.status === 'failed').map(bankName);
   if (failed.length === 0) return null;
   return <Alert kind="danger">{t('review_failed_banks', { banks: failed.join(', ') })}</Alert>;
 }

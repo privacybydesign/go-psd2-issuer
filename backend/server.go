@@ -72,6 +72,8 @@ type ServerState struct {
 	staticPath string
 	// verifier is the demo verifier, nil when it is disabled.
 	verifier *Verifier
+	// providers caches the banks enablenow knows, for their names and logos.
+	providers providerCache
 }
 
 type SpaHandler struct {
@@ -151,6 +153,9 @@ func NewServer(state *ServerState, config ServerConfig) (*Server, error) {
 	}).Methods(http.MethodPost)
 	router.HandleFunc("/api/session/add-bank", func(w http.ResponseWriter, r *http.Request) {
 		handleAddBank(state, w, r)
+	}).Methods(http.MethodPost)
+	router.HandleFunc("/api/session/remove-bank", func(w http.ResponseWriter, r *http.Request) {
+		handleRemoveBank(state, w, r)
 	}).Methods(http.MethodPost)
 	router.HandleFunc("/api/session/finish", func(w http.ResponseWriter, r *http.Request) {
 		handleFinish(state, w, r)
@@ -239,6 +244,8 @@ func handleStart(state *ServerState, w http.ResponseWriter, r *http.Request) {
 	}
 	session.UserId = user.Id
 	session.ExternalUserId = user.ExternalUserId
+	// from here on the user is deleted, by the flow or else by the sweep
+	state.flow.track(session)
 	if err := state.sessionStorage.Put(session); err != nil {
 		state.flow.cleanup(r.Context(), session)
 		respondWithErr(w, http.StatusInternalServerError, ErrorInternal, "failed to store session", err, "endpoint", endpoint)
@@ -310,7 +317,7 @@ func handleFinish(state *ServerState, w http.ResponseWriter, r *http.Request) {
 	}
 	// finishing twice (e.g. a double click) is fine
 	if session.Status != StatusAwaitingConsent {
-		writeJson(w, http.StatusOK, statusResponse(session))
+		writeJson(w, http.StatusOK, statusResponse(r.Context(), state, session))
 		return
 	}
 	if len(session.Consents) == 0 {
@@ -325,7 +332,7 @@ func handleFinish(state *ServerState, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slog.Info("done connecting banks", "banks", len(session.Consents), "inspect", session.Inspect)
-	writeJson(w, http.StatusOK, statusResponse(session))
+	writeJson(w, http.StatusOK, statusResponse(r.Context(), state, session))
 }
 
 type ConsentPayload struct {
@@ -358,7 +365,7 @@ func handleConsent(state *ServerState, w http.ResponseWriter, r *http.Request) {
 
 	// the same consent may be posted twice (e.g. a page reload)
 	if session.hasConsent(body.ConsentId) {
-		writeJson(w, http.StatusOK, statusResponse(session))
+		writeJson(w, http.StatusOK, statusResponse(r.Context(), state, session))
 		return
 	}
 	if session.Status != StatusAwaitingConsent {
@@ -384,7 +391,7 @@ func handleConsent(state *ServerState, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slog.Info("consent received", "consent", logging.MaskIdentifier(body.ConsentId))
-	writeJson(w, http.StatusOK, statusResponse(session))
+	writeJson(w, http.StatusOK, statusResponse(r.Context(), state, session))
 }
 
 type StatusResponse struct {
@@ -402,22 +409,80 @@ type StatusResponse struct {
 
 // BankStatus is a connected bank as shown to the user.
 type BankStatus struct {
+	// Id identifies the bank within the session, for remove-bank.
+	Id int `json:"id"`
 	// Provider is the enablenow provider key, e.g. RABONL2U.
 	Provider string `json:"provider"`
+	// Name and LogoUrl are how enablenow presents the bank; empty when the
+	// list of banks is not available.
+	Name    string `json:"name,omitempty"`
+	LogoUrl string `json:"logo_url,omitempty"`
 	// Status is pending, ready or failed.
 	Status string `json:"status"`
 }
 
-func statusResponse(s *Session) StatusResponse {
-	response := StatusResponse{Status: s.Status, Error: s.Error, Credentials: s.Credentials, Inspect: s.Inspect}
-	for _, c := range s.Consents {
+func statusResponse(ctx context.Context, state *ServerState, s *Session) StatusResponse {
+	return StatusResponse{Status: s.Status, Error: s.Error, Credentials: s.Credentials, Inspect: s.Inspect, Banks: bankStatuses(ctx, state, s)}
+}
+
+func bankStatuses(ctx context.Context, state *ServerState, s *Session) []BankStatus {
+	var banks []BankStatus
+	for i, c := range s.Consents {
 		// a bank that was connected again is shown once
 		if c.Status == ConsentReplaced {
 			continue
 		}
-		response.Banks = append(response.Banks, BankStatus{Provider: c.ProviderKey, Status: c.Status})
+		bank := BankStatus{Id: i, Provider: c.ProviderKey, Status: c.Status}
+		if provider, ok := state.providers.get(ctx, state.enablenow, c.ProviderKey); ok {
+			bank.Name = provider.Name
+			bank.LogoUrl = provider.LogoUrl
+		}
+		banks = append(banks, bank)
 	}
-	return response
+	return banks
+}
+
+type RemoveBankPayload struct {
+	// Bank is the id of the bank in the status response.
+	Bank int `json:"bank"`
+}
+
+// handleRemoveBank withdraws the consent of one connected bank: it is deleted
+// at enablenow, with its bank data, and leaves the session.
+func handleRemoveBank(state *ServerState, w http.ResponseWriter, r *http.Request) {
+	endpoint := r.URL.Path
+	ip := getIpAddressForRequest(r, state.trustedProxies)
+	logReceivedRequest(r, ip)
+
+	var body RemoveBankPayload
+	if !readJson(w, r, &body) {
+		return
+	}
+	session, ok := sessionFromRequest(state, w, r)
+	if !ok {
+		return
+	}
+	if session.Status != StatusAwaitingConsent {
+		respondWithErr(w, http.StatusConflict, ErrorInvalidState, "session is done connecting banks", nil, "endpoint", endpoint, "status", session.Status)
+		return
+	}
+	if body.Bank < 0 || body.Bank >= len(session.Consents) {
+		respondWithErr(w, http.StatusBadRequest, ErrorBadRequest, "unknown bank", nil, "endpoint", endpoint)
+		return
+	}
+
+	consent := session.Consents[body.Bank]
+	if err := state.enablenow.DeleteConsent(r.Context(), consent.Id); err != nil && !enablenow.IsNotFound(err) {
+		respondWithErr(w, http.StatusBadGateway, ErrorEnablenow, "failed to delete consent", err, "endpoint", endpoint)
+		return
+	}
+	session.Consents = slices.Delete(session.Consents, body.Bank, body.Bank+1)
+	if err := state.sessionStorage.Put(session); err != nil {
+		respondWithErr(w, http.StatusInternalServerError, ErrorInternal, "failed to store session", err, "endpoint", endpoint)
+		return
+	}
+	slog.Info("consent withdrawn", "consent", logging.MaskIdentifier(consent.Id), "provider", consent.ProviderKey)
+	writeJson(w, http.StatusOK, statusResponse(r.Context(), state, session))
 }
 
 // handleStatus advances the session as far as possible and reports where it is.
@@ -439,13 +504,15 @@ func handleStatus(state *ServerState, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJson(w, http.StatusOK, statusResponse(session))
+	writeJson(w, http.StatusOK, statusResponse(r.Context(), state, session))
 }
 
 type TransactionsResponse struct {
 	// Transactions lists every transaction of the analysed period, newest
 	// first, with its E1 category and how it was counted.
 	Transactions []credentials.Classified `json:"transactions"`
+	// Banks holds the names and logos of the banks the transactions are at.
+	Banks []BankStatus `json:"banks,omitempty"`
 }
 
 // handleTransactions returns the classified transactions of a session whose
@@ -469,7 +536,7 @@ func handleTransactions(state *ServerState, w http.ResponseWriter, r *http.Reque
 		transactions = []credentials.Classified{}
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJson(w, http.StatusOK, TransactionsResponse{Transactions: transactions})
+	writeJson(w, http.StatusOK, TransactionsResponse{Transactions: transactions, Banks: bankStatuses(r.Context(), state, session)})
 }
 
 type IssuePayload struct {

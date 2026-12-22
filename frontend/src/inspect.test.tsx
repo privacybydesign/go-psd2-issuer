@@ -63,7 +63,7 @@ describe('InspectPage', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     vi.mocked(api.getDefinitions).mockResolvedValue(definitions);
-    vi.mocked(api.getTransactions).mockResolvedValue({ transactions });
+    vi.mocked(api.getTransactions).mockResolvedValue({ transactions, banks: [{ id: 0, provider: 'RABONL2U', name: 'Rabobank', logo_url: 'https://example.org/rabo.svg', status: 'ready' }] });
   });
 
   it('shows every transaction with its category and where it counts', async () => {
@@ -73,7 +73,9 @@ describe('InspectPage', () => {
     expect(await within(salary).findByText('Salary')).toBeInTheDocument();
     expect(within(salary).getByText('97% certain')).toBeInTheDocument();
     expect(within(salary).getByText('Counted on Income')).toBeInTheDocument();
-    expect(within(salary).getByText(/RABONL2U · NL02RABO0123456789/)).toBeInTheDocument();
+    // the bank by its name and logo; a bank without a name by its key
+    expect(within(salary).getByText(/Rabobank · NL02RABO0123456789/)).toBeInTheDocument();
+    expect(salary.querySelector('img.bank-logo')).toHaveAttribute('src', 'https://example.org/rabo.svg');
 
     // a transfer between the user's own banks, at the other bank
     const transfer = screen.getByText('J. Jansen').closest('li')!;
@@ -131,7 +133,7 @@ describe('choosing to inspect', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
-    vi.mocked(api.getStatus).mockResolvedValue({ status: 'awaiting_consent', banks: [{ provider: 'RABONL2U', status: 'pending' }] });
+    vi.mocked(api.getStatus).mockResolvedValue({ status: 'awaiting_consent', banks: [{ id: 0, provider: 'RABONL2U', status: 'pending' }] });
     vi.mocked(api.finishConnecting).mockResolvedValue({ status: 'awaiting_transactions' });
   });
 

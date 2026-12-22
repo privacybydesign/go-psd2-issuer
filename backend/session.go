@@ -143,6 +143,14 @@ type SessionStorage interface {
 	Get(id string) (*Session, error)
 	Put(session *Session) error
 	Delete(id string) error
+
+	// TrackUser remembers an enablenow user that has to be deleted at the
+	// deadline at the latest, so a session that is abandoned leaves no bank
+	// connection behind. UntrackUser forgets it once it is deleted.
+	TrackUser(userId string, deadline time.Time) error
+	UntrackUser(userId string) error
+	// DueUsers returns the tracked users whose deadline has passed.
+	DueUsers(now time.Time) ([]string, error)
 }
 
 // ------------------------------------------------------------------------------
@@ -150,6 +158,7 @@ type SessionStorage interface {
 type InMemorySessionStorage struct {
 	mutex    sync.Mutex
 	sessions map[string]inMemorySession
+	users    map[string]time.Time
 	now      func() time.Time
 }
 
@@ -159,7 +168,7 @@ type inMemorySession struct {
 }
 
 func NewInMemorySessionStorage() *InMemorySessionStorage {
-	return &InMemorySessionStorage{sessions: map[string]inMemorySession{}, now: time.Now}
+	return &InMemorySessionStorage{sessions: map[string]inMemorySession{}, users: map[string]time.Time{}, now: time.Now}
 }
 
 func (s *InMemorySessionStorage) Get(id string) (*Session, error) {
@@ -200,6 +209,32 @@ func (s *InMemorySessionStorage) Delete(id string) error {
 	defer s.mutex.Unlock()
 	delete(s.sessions, id)
 	return nil
+}
+
+func (s *InMemorySessionStorage) TrackUser(userId string, deadline time.Time) error {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	s.users[userId] = deadline
+	return nil
+}
+
+func (s *InMemorySessionStorage) UntrackUser(userId string) error {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	delete(s.users, userId)
+	return nil
+}
+
+func (s *InMemorySessionStorage) DueUsers(now time.Time) ([]string, error) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	var due []string
+	for userId, deadline := range s.users {
+		if !deadline.After(now) {
+			due = append(due, userId)
+		}
+	}
+	return due, nil
 }
 
 // ------------------------------------------------------------------------------
@@ -246,4 +281,23 @@ func (s *RedisSessionStorage) Put(session *Session) error {
 
 func (s *RedisSessionStorage) Delete(id string) error {
 	return s.client.Del(context.Background(), s.key(id)).Err()
+}
+
+// usersKey is a sorted set of enablenow user ids, scored by their deadline.
+func (s *RedisSessionStorage) usersKey() string {
+	return fmt.Sprintf("%s:users-to-delete", s.namespace)
+}
+
+func (s *RedisSessionStorage) TrackUser(userId string, deadline time.Time) error {
+	return s.client.ZAdd(context.Background(), s.usersKey(), redis.Z{Score: float64(deadline.Unix()), Member: userId}).Err()
+}
+
+func (s *RedisSessionStorage) UntrackUser(userId string) error {
+	return s.client.ZRem(context.Background(), s.usersKey(), userId).Err()
+}
+
+func (s *RedisSessionStorage) DueUsers(now time.Time) ([]string, error) {
+	return s.client.ZRangeArgs(context.Background(), redis.ZRangeArgs{
+		Key: s.usersKey(), ByScore: true, Start: "-inf", Stop: fmt.Sprint(now.Unix()),
+	}).Result()
 }

@@ -183,6 +183,29 @@ func (f *FakeClient) ListAccounts(_ context.Context, consentId string) ([]Accoun
 	return []Account{{Id: sideAccountId(consent.bank), Iban: sideIban(consent.bank), AccountHolder: "J. Jansen", Currency: "EUR"}}, nil
 }
 
+// fakeLogo is a small inline image, so the fake needs no network.
+const fakeLogo = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2300508A'/%3E%3Cpath d='M6 13 16 7l10 6v2H6zm2 4h3v6H8zm6.5 0h3v6h-3zM21 17h3v6h-3zM6 24h20v2H6z' fill='%23fff'/%3E%3C/svg%3E"
+
+// ListProviders lists the fake banks a user can end up with.
+func (f *FakeClient) ListProviders(_ context.Context) ([]Provider, error) {
+	providers := []Provider{{ProviderKey: "fake-bank", Name: fakeBankName("fake-bank"), CountryCode: "nl", LogoUrl: fakeLogo}}
+	for bank := 2; bank <= 9; bank++ {
+		key := fmt.Sprintf("fake-bank-%d", bank)
+		providers = append(providers, Provider{ProviderKey: key, Name: fakeBankName(key), CountryCode: "nl", LogoUrl: fakeLogo})
+	}
+	return providers, nil
+}
+
+func fakeBankName(providerKey string) string {
+	if number, ok := strings.CutPrefix(providerKey, "fake-bank-"); ok {
+		return "Fake Bank " + number
+	}
+	if providerKey == "fake-bank" {
+		return "Fake Bank"
+	}
+	return providerKey
+}
+
 func sideAccountId(bank int) string {
 	return fmt.Sprintf("acc-%d-1", bank+1)
 }

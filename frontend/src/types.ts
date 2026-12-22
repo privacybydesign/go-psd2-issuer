@@ -20,8 +20,13 @@ export type SessionStatus =
 export const MAX_BANKS = 5;
 
 export interface BankStatus {
+  // identifies the bank within the session, for removing it
+  id: number;
   // enablenow provider key, e.g. RABONL2U
   provider: string;
+  // how enablenow presents the bank; absent when the list is unavailable
+  name?: string;
+  logo_url?: string;
   status: 'pending' | 'ready' | 'failed';
 }
 

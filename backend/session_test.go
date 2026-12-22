@@ -28,6 +28,22 @@ func testSessionStorage(t *testing.T, storage SessionStorage) {
 	require.NoError(t, storage.Delete(session.Id))
 	_, err = storage.Get(session.Id)
 	require.ErrorIs(t, err, ErrSessionNotFound)
+
+	// users to delete are due from their deadline on, until untracked
+	now := time.Now()
+	require.NoError(t, storage.TrackUser("early", now.Add(-time.Minute)))
+	require.NoError(t, storage.TrackUser("late", now.Add(time.Hour)))
+	due, err := storage.DueUsers(now)
+	require.NoError(t, err)
+	require.Equal(t, []string{"early"}, due)
+	due, err = storage.DueUsers(now.Add(2 * time.Hour))
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"early", "late"}, due)
+	require.NoError(t, storage.UntrackUser("early"))
+	require.NoError(t, storage.UntrackUser("unknown"))
+	due, err = storage.DueUsers(now.Add(2 * time.Hour))
+	require.NoError(t, err)
+	require.Equal(t, []string{"late"}, due)
 }
 
 func TestInMemorySessionStorage(t *testing.T) {

@@ -1,4 +1,4 @@
-import { ClassifiedTransaction, Definitions, Household, IssueResponse, StatusResponse, VerifierLaw, VerifierResult, VerifierStartResponse } from './types';
+import { BankStatus, ClassifiedTransaction, Definitions, Household, IssueResponse, StatusResponse, VerifierLaw, VerifierResult, VerifierStartResponse } from './types';
 
 // ApiError carries the backend error code (e.g. "error:session-not-found")
 // converted to a translation key (e.g. "error_session_not_found").
@@ -42,13 +42,17 @@ export const submitConsent = (consentId: string, state: string) =>
 export const addBank = () =>
   request<{ url: string }>('POST', '/api/session/add-bank', {});
 
+// removeBank withdraws the consent of one connected bank.
+export const removeBank = (bank: number) =>
+  request<StatusResponse>('POST', '/api/session/remove-bank', { bank });
+
 // finishConnecting ends connecting banks and starts the analysis. With
 // inspect the classified transactions are kept until the session ends.
 export const finishConnecting = (inspect = false) =>
   request<StatusResponse>('POST', '/api/session/finish', { inspect });
 
 export const getTransactions = () =>
-  request<{ transactions: ClassifiedTransaction[] }>('GET', '/api/session/transactions');
+  request<{ transactions: ClassifiedTransaction[]; banks?: BankStatus[] }>('GET', '/api/session/transactions');
 
 export const getStatus = () =>
   request<StatusResponse>('GET', '/api/session/status');

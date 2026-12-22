@@ -126,6 +126,34 @@ For a request per user enablenow runs one job per consent and returns the id
 of only one of them, so with several banks the issuer lists the jobs of the
 user and waits until every bank has a completed job of its own.
 
+### Withdrawing consent and abandoned sessions
+
+A bank connection never outlives its session:
+
+- On the banks page the user can remove a single bank
+  (`POST /api/session/remove-bank`): its consent is deleted at enablenow,
+  with the bank data. Cancel (`DELETE /api/session`) deletes the enablenow
+  user and so all consents at once.
+- A user who comes back to the home page with an unfinished session in the
+  same browser is told so, and can continue or remove the bank connections.
+- A session that is simply abandoned (the tab is closed, the user never
+  returns from the bank) expires after 30 minutes. Every enablenow user is
+  therefore tracked from the moment it is created (a Redis sorted set,
+  `<namespace>:users-to-delete`), and a sweep that runs every minute deletes
+  the users whose session has expired, a minute after the expiry. Deleting
+  the user in the flow untracks it; a failed delete stays tracked and is
+  tried again. With `keep_consent` nothing is tracked or swept.
+
+To check what enablenow still holds for the client, list its consents:
+
+```bash
+cd backend && go run ./cmd/enablenow-check --config ../local-secrets/psd2-issuer/config.json --list
+```
+
+Consents that can still give access to bank data are marked with `*`.
+Consents that were never completed (`TIMEDOUT`) stay listed at enablenow but
+hold no data.
+
 ### Inspecting the categorization
 
 On the banks page the user can choose to see how the transactions were
@@ -305,10 +333,11 @@ IRMA server requestor config (`local-secrets/irma-server/config.json`):
 | `GET /api/definitions` | credential and attribute definitions with translations |
 | `POST /api/session/start` | new session; returns `{url}` of the AppScreen and sets the session cookie |
 | `POST /api/session/consent` | `{consent_id, state}` from the redirect |
-| `GET /api/session/status` | advances the flow; `{status, error?, banks?, credentials?, inspect?}` with status `awaiting_consent`, `awaiting_transactions`, `categorizing`, `ready` or `failed` |
+| `GET /api/session/status` | advances the flow; `{status, error?, banks?: [{id, provider, name?, logo_url?, status}], credentials?, inspect?}` with status `awaiting_consent`, `awaiting_transactions`, `categorizing`, `ready` or `failed` |
 | `POST /api/session/add-bank` | AppScreen URL `{url}` to connect another bank (at most 5) |
+| `POST /api/session/remove-bank` | `{bank}` (the `id` of a bank in the status); deletes that consent at enablenow and returns the status |
 | `POST /api/session/finish` | `{inspect?}`; ends connecting banks and starts the analysis. With `inspect` the classified transactions are kept in the session |
-| `GET /api/session/transactions` | only after `inspect`, once the status is `ready`: `{transactions: [{date, amount, currency, description, counterpart, bank, account, category, confidence, credential?, attribute?, excluded?}]}`, newest first; `error:not-inspectable` (404) otherwise |
+| `GET /api/session/transactions` | only after `inspect`, once the status is `ready`: `{transactions: [{date, amount, currency, description, counterpart, bank, account, category, confidence, credential?, attribute?, excluded?}], banks}`, newest first; `error:not-inspectable` (404) otherwise |
 | `POST /api/session/issue` | `{credentials: ["income", ...]}`; returns `{jwt, irma_server_url}` |
 | `DELETE /api/session` | forget the session (and delete an in-progress consent) |
 | `GET /api/verifier/laws` | demo verifier: the laws with the attributes each asks for |

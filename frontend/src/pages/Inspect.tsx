@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { ApiError, getTransactions } from '../api';
-import { Alert, Page, translate, useDefinitions } from '../components';
-import { ClassifiedTransaction, Definitions } from '../types';
+import { Alert, BankLogo, bankName, Page, translate, useDefinitions } from '../components';
+import { BankStatus, ClassifiedTransaction, Definitions } from '../types';
 
 // How many transactions are rendered at first and per "show more".
 const PAGE_SIZE = 100;
@@ -28,13 +28,17 @@ export default function InspectPage() {
   const { t, i18n } = useTranslation();
   const { definitions, error: definitionsError } = useDefinitions();
   const [transactions, setTransactions] = useState<ClassifiedTransaction[] | undefined>();
+  const [banks, setBanks] = useState<BankStatus[]>([]);
   const [filter, setFilter] = useState(ALL);
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(PAGE_SIZE);
 
   useEffect(() => {
     getTransactions()
-      .then((response) => setTransactions(response.transactions))
+      .then((response) => {
+        setBanks(response.banks ?? []);
+        setTransactions(response.transactions);
+      })
       .catch((err) => {
         const code = err instanceof ApiError ? err.code : 'error_default';
         // not ready yet (or anymore): the progress page knows where to go
@@ -57,16 +61,21 @@ export default function InspectPage() {
     return (definitions?.credentials ?? []).filter((definition) => used.has(definition.key));
   }, [transactions, definitions]);
 
+  const bankOf = useMemo(() => {
+    const byProvider = new Map(banks.map((bank) => [bank.provider, bank]));
+    return (tx: ClassifiedTransaction) => (tx.bank ? byProvider.get(tx.bank) : undefined);
+  }, [banks]);
+
   const matching = useMemo(() => {
     const words = query.trim().toLowerCase();
     return (transactions ?? []).filter((tx) => {
       if (filter === EXCLUDED && !tx.excluded) return false;
       if (filter !== ALL && filter !== EXCLUDED && tx.credential !== filter) return false;
       if (!words) return true;
-      return [tx.counterpart, tx.description, tx.category, categoryName(tx, definitions, i18n.language), tx.bank, tx.account]
+      return [tx.counterpart, tx.description, tx.category, categoryName(tx, definitions, i18n.language), tx.bank, bankOf(tx)?.name, tx.account]
         .some((text) => text?.toLowerCase().includes(words));
     });
-  }, [transactions, filter, query, definitions, i18n.language]);
+  }, [transactions, bankOf, filter, query, definitions, i18n.language]);
 
   const counted = (transactions ?? []).filter((tx) => !tx.excluded).length;
   const shown = matching.slice(0, limit);
@@ -119,7 +128,8 @@ export default function InspectPage() {
                       </div>
                       {tx.counterpart && tx.description && <div className="transaction-description">{tx.description}</div>}
                       <div className="transaction-meta">
-                        {[formatDate(tx.date), tx.bank, tx.account].filter(Boolean).join(' · ')}
+                        {bankOf(tx)?.logo_url && <BankLogo bank={bankOf(tx)} />}
+                        {[formatDate(tx.date), bankOf(tx) ? bankName(bankOf(tx)!) : tx.bank, tx.account].filter(Boolean).join(' · ')}
                       </div>
                       <div className="transaction-category">
                         <span className="category" title={tx.category}>

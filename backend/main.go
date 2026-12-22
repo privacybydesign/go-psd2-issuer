@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -111,10 +112,22 @@ func main() {
 		os.Exit(1)
 	}
 
+	go sweepAbandonedSessions(state.flow)
+
 	err = server.ListenAndServe()
 	if err != nil {
 		slog.Error("failed to listen and serve", "error", err)
 		os.Exit(1)
+	}
+}
+
+// sweepAbandonedSessions deletes, every minute, the enablenow users of
+// sessions that expired without being finished or cancelled.
+func sweepAbandonedSessions(flow *Flow) {
+	for range time.Tick(time.Minute) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		flow.Sweep(ctx)
+		cancel()
 	}
 }
 
@@ -183,7 +196,7 @@ func createServerState(config *Config) (*ServerState, error) {
 		publicURL:        config.PublicUrl,
 		secureCookies:    strings.HasPrefix(config.PublicUrl, "https://"),
 		enablenow:        client,
-		flow:             NewFlow(flowConfig(config), client),
+		flow:             NewFlow(flowConfig(config), client, sessionStorage),
 		sessionStorage:   sessionStorage,
 		jwtCreator:       jwtCreator,
 		startRateLimiter: startRateLimiter,

@@ -35,7 +35,7 @@ func newFlowEnv(t *testing.T, providers ...string) *flowEnv {
 	env.flow = NewFlow(FlowConfig{
 		Engine: "e1", Profile: "retail", CountryCode: "nl", Months: 12, Rounding: 10,
 		DeleteConsent: true, PollInterval: 2 * time.Second, StepTimeout: 5 * time.Minute, MaxTransientErrors: 3,
-	}, fake)
+	}, fake, env.storage)
 	env.flow.now = func() time.Time { return env.now }
 
 	user, err := fake.CreateUser(t.Context(), "ext-"+t.Name())
@@ -273,7 +273,7 @@ func TestFlowContinuesWhenOneBankFails(t *testing.T) {
 	session = env.advance(t, 15*time.Second)
 	require.Equal(t, StatusReady, session.Status)
 	require.Equal(t, map[string]string{"NL91ABNA0417164300": "ABNANL2A", "NL20INGB0001234567": "ABNANL2A"}, bankAttributes(session))
-	require.Equal(t, []BankStatus{{Provider: "ABNANL2A", Status: ConsentReady}, {Provider: "RABONL2U", Status: ConsentFailed}}, statusResponse(session).Banks)
+	require.Equal(t, []BankStatus{{Id: 0, Provider: "ABNANL2A", Status: ConsentReady}, {Id: 1, Provider: "RABONL2U", Status: ConsentFailed}}, bankStatuses(t.Context(), &ServerState{enablenow: env.fake}, session))
 }
 
 func TestFlowFailsWhenAllBanksFail(t *testing.T) {
@@ -297,7 +297,7 @@ func TestFlowReplacedConsentIsNotAFailure(t *testing.T) {
 	session := env.advance(t, 3*time.Second)
 	require.Equal(t, StatusCategorizing, session.Status)
 	require.Equal(t, []string{ConsentReplaced, ConsentReady, ConsentReady}, consentStatuses(session))
-	require.Equal(t, []BankStatus{{Provider: "ABNANL2A", Status: ConsentReady}, {Provider: "RABONL2U", Status: ConsentReady}}, statusResponse(session).Banks)
+	require.Equal(t, []BankStatus{{Id: 1, Provider: "ABNANL2A", Status: ConsentReady}, {Id: 2, Provider: "RABONL2U", Status: ConsentReady}}, bankStatuses(t.Context(), &ServerState{enablenow: env.fake}, session))
 	require.Equal(t, env.user.Id, env.fake.JobRequests[0].UserId)
 }
 
