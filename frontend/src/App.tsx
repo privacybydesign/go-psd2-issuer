@@ -7,7 +7,6 @@ import CallbackPage from './pages/Callback';
 import BanksPage from './pages/Banks';
 import ProgressPage from './pages/Progress';
 import ReviewPage from './pages/Review';
-import InspectPage from './pages/Inspect';
 import ErrorPage from './pages/Error';
 import DonePage from './pages/Done';
 import VerifierPage from './pages/Verifier';
@@ -35,7 +34,7 @@ function LanguageRouter() {
       <Route path="/banks" element={<BanksPage />} />
       <Route path="/progress" element={<ProgressPage />} />
       <Route path="/review" element={<ReviewPage />} />
-      <Route path="/inspect" element={<InspectPage />} />
+      <Route path="/inspect" element={<ReviewPage tab="transactions" />} />
       <Route path="/error" element={<ErrorPage />} />
       <Route path="/done" element={<DonePage />} />
       <Route path="/verifier" element={<VerifierPage />} />

@@ -1,4 +1,5 @@
 import { ReactNode, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { getDefinitions } from './api';
 import { AttributeDefinition, BankStatus, Credential, CredentialDefinition, Definitions, Translated } from './types';
@@ -88,19 +89,79 @@ export const orderedAttributes = (
 export const isEmpty = (credential: Credential, definition: CredentialDefinition | undefined) =>
   !!definition?.e1_group && definition.attributes.every((a) => (credential.attributes[a.id] ?? '0') === '0');
 
-export function AttributeTable({ credential, definitions }: { credential: Credential; definitions: Definitions }) {
-  const { i18n } = useTranslation();
+// The icons for "cards" and "transactions": the same on the tabs and on
+// every link that leads from the one to the other.
+export function CardsIcon() {
+  return (
+    <svg className="ui-icon" viewBox="0 0 20 20" aria-hidden="true">
+      <rect x="2" y="4" width="16" height="12" rx="2" fill="none" stroke="currentColor" strokeWidth="1.6" />
+      <rect x="4.5" y="6.5" width="4" height="3" rx="0.8" fill="currentColor" />
+      <path d="M4.5 13h7" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function TransactionsIcon() {
+  return (
+    <svg className="ui-icon" viewBox="0 0 20 20" aria-hidden="true">
+      <g stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+        <path d="M7 5h10M7 10h10M7 15h10" />
+      </g>
+      <circle cx="3.2" cy="5" r="1.3" fill="currentColor" />
+      <circle cx="3.2" cy="10" r="1.3" fill="currentColor" />
+      <circle cx="3.2" cy="15" r="1.3" fill="currentColor" />
+    </svg>
+  );
+}
+
+// CardIcon is the logo the card has in the Yivi scheme (and so in the app).
+export function CardIcon({ credential }: { credential: string | undefined }) {
+  return credential ? (
+    <img className="card-icon" src={`/images/cards/${credential}.png`} alt="" />
+  ) : (
+    <span className="card-icon card-icon-none" />
+  );
+}
+
+// AttributeTable shows the values of a card. With transactionsOf, an
+// attribute that has transactions links to them.
+export function AttributeTable({
+  credential,
+  definitions,
+  transactionsOf,
+}: {
+  credential: Credential;
+  definitions: Definitions;
+  transactionsOf?: (attribute: string) => { count: number; to: string } | undefined;
+}) {
+  const { t, i18n } = useTranslation();
   const format = useFormatAttribute();
   const definition = definitions.credentials.find((c) => c.key === credential.key);
   return (
     <table className="attributes">
       <tbody>
-        {orderedAttributes(credential, definition, definitions.period_attributes).map(([name, value, attribute]) => (
-          <tr key={name} title={attribute?.e1}>
-            <th>{translate(attribute?.name, i18n.language) ?? name}</th>
-            <td>{format(attribute, name, value)}</td>
-          </tr>
-        ))}
+        {orderedAttributes(credential, definition, definitions.period_attributes).map(([name, value, attribute]) => {
+          const transactions = transactionsOf?.(name);
+          return (
+            <tr key={name} title={attribute?.e1}>
+              <th>{translate(attribute?.name, i18n.language) ?? name}</th>
+              <td>
+                {format(attribute, name, value)}
+                {transactions && transactions.count > 0 && (
+                  <Link
+                    className="attribute-transactions"
+                    to={transactions.to}
+                    aria-label={t('review_transactions', { count: transactions.count })}
+                    title={t('review_transactions', { count: transactions.count })}
+                  >
+                    <TransactionsIcon />
+                    {transactions.count}
+                  </Link>
+                )}
+              </td>
+            </tr>
+          );
+        })}
       </tbody>
     </table>
   );
@@ -109,10 +170,13 @@ export function AttributeTable({ credential, definitions }: { credential: Creden
 export function CredentialTitle({ definition }: { definition: CredentialDefinition }) {
   const { i18n } = useTranslation();
   return (
-    <>
-      <h2>{translate(definition.name, i18n.language)}</h2>
-      <p>{translate(definition.description, i18n.language)}</p>
-    </>
+    <div className="card-title">
+      <CardIcon credential={definition.key} />
+      <div>
+        <h2>{translate(definition.name, i18n.language)}</h2>
+        <p>{translate(definition.description, i18n.language)}</p>
+      </div>
+    </div>
   );
 }
 

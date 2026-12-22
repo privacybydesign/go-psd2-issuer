@@ -1,155 +1,320 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { ApiError, getTransactions } from '../api';
-import { Alert, BankLogo, bankName, Page, translate, useDefinitions } from '../components';
-import { BankStatus, ClassifiedTransaction, Definitions } from '../types';
+import { BankLogo, bankName, CardIcon, CardsIcon, translate, useFormatAttribute } from '../components';
+import { BankStatus, ClassifiedTransaction, Credential, CredentialDefinition, Definitions } from '../types';
 
 // How many transactions are rendered at first and per "show more".
 const PAGE_SIZE = 100;
 
-const ALL = 'all';
+// The value of the "show" parameter for the transactions that count nowhere.
 const EXCLUDED = 'excluded';
+
+const attributeOf = (tx: ClassifiedTransaction, definitions: Definitions | undefined) =>
+  definitions?.credentials.find((c) => c.key === tx.credential)?.attributes.find((a) => a.id === tx.attribute);
 
 // categoryName returns the name of the attribute an E1 code is summed into,
 // or the code itself for codes that are on no card.
 const categoryName = (tx: ClassifiedTransaction, definitions: Definitions | undefined, language: string) => {
-  const attribute = definitions?.credentials
-    .flatMap((credential) => credential.attributes)
-    .find((a) => a.e1 !== undefined && a.e1 === tx.category);
+  const attribute =
+    attributeOf(tx, definitions) ??
+    definitions?.credentials.flatMap((c) => c.attributes).find((a) => a.e1 !== undefined && a.e1 === tx.category);
   return translate(attribute?.name, language) ?? tx.category;
 };
 
-// InspectPage lists the transactions of all connected banks with the category
-// each was given and whether it counts on a card. It is only available when
-// the user chose to inspect before the analysis.
-export default function InspectPage() {
-  const navigate = useNavigate();
+type FilterOption = { value: string; label: string; count: number; icon?: string };
+
+// CardFilter is a dropdown of the cards, each with its icon and its number of
+// transactions (a native select cannot show the icons).
+function CardFilter({ options, value, onChange }: { options: FilterOption[]; value: string; onChange: (value: string) => void }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const current = options.find((option) => option.value === value) ?? options[0];
+
+  // a click elsewhere or Escape closes the list
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: MouseEvent) => !root.current?.contains(e.target as Node) && setOpen(false);
+    const escape = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    document.addEventListener('mousedown', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('mousedown', outside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [open]);
+
+  const content = (option: FilterOption) => (
+    <>
+      {option.icon && <CardIcon credential={option.icon} />}
+      <span className="filter-label">{option.label}</span>
+      <span className="count">{option.count}</span>
+    </>
+  );
+
+  return (
+    <div className="card-filter" ref={root}>
+      <span className="filter-title" id="card-filter-title">{t('inspect_filter')}</span>
+      <button
+        type="button"
+        className="filter-button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-labelledby="card-filter-title card-filter-current"
+        onClick={() => setOpen(!open)}
+      >
+        <span id="card-filter-current" className="filter-current">{content(current)}</span>
+        <span className="filter-arrow" aria-hidden="true">▾</span>
+      </button>
+      {open && (
+        <ul className="filter-options" role="listbox" aria-labelledby="card-filter-title">
+          {options.map((option) => (
+            <li key={option.value} role="presentation">
+              <button
+                type="button"
+                role="option"
+                aria-selected={option.value === current.value}
+                onClick={() => { onChange(option.value); setOpen(false); }}
+              >
+                {content(option)}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+// TransactionsPanel is the transactions tab of the review page: the
+// transactions of all connected banks with the category each was given and
+// the card it counts on. The user gets here from a card or an amount on the
+// cards tab, and from every transaction to its category and card: the filter
+// lives in the URL (?card=…&attribute=…, ?show=excluded).
+export function TransactionsPanel({
+  transactions,
+  banks,
+  credentials,
+  definitions,
+}: {
+  transactions: ClassifiedTransaction[];
+  banks: BankStatus[];
+  credentials: Credential[];
+  definitions: Definitions | undefined;
+}) {
   const { t, i18n } = useTranslation();
-  const { definitions, error: definitionsError } = useDefinitions();
-  const [transactions, setTransactions] = useState<ClassifiedTransaction[] | undefined>();
-  const [banks, setBanks] = useState<BankStatus[]>([]);
-  const [filter, setFilter] = useState(ALL);
+  const [params, setParams] = useSearchParams();
+  const formatAttribute = useFormatAttribute();
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(PAGE_SIZE);
 
-  useEffect(() => {
-    getTransactions()
-      .then((response) => {
-        setBanks(response.banks ?? []);
-        setTransactions(response.transactions);
-      })
-      .catch((err) => {
-        const code = err instanceof ApiError ? err.code : 'error_default';
-        // not ready yet (or anymore): the progress page knows where to go
-        const target = code === 'error_not_ready' ? 'progress' : `error?code=${code}`;
-        navigate(`/${i18n.language}/${target}`, { replace: true });
-      });
-  }, [navigate, i18n.language]);
+  const card = params.get('card') ?? undefined;
+  const attribute = card ? (params.get('attribute') ?? undefined) : undefined;
+  const excludedOnly = !card && params.get('show') === EXCLUDED;
 
   const locale = i18n.language === 'en' ? 'en-GB' : 'nl-NL';
   const formatAmount = (tx: ClassifiedTransaction) =>
     new Intl.NumberFormat(locale, { style: 'currency', currency: tx.currency || 'EUR' }).format(tx.amount);
   const formatDate = (value: string) => {
     const date = new Date(value + 'T00:00:00');
-    return isNaN(date.getTime()) ? value : date.toLocaleDateString(locale, { day: 'numeric', month: 'short', year: 'numeric' });
+    return isNaN(date.getTime()) ? value : date.toLocaleDateString(locale, { day: 'numeric', month: 'short' });
+  };
+  const formatMonth = (value: string) => {
+    const date = new Date(value + '-01T00:00:00');
+    return isNaN(date.getTime()) ? value : date.toLocaleDateString(locale, { month: 'long', year: 'numeric' });
   };
 
-  // the cards that have transactions, in the order of the definitions
-  const cards = useMemo(() => {
-    const used = new Set((transactions ?? []).map((tx) => tx.credential).filter(Boolean));
-    return (definitions?.credentials ?? []).filter((definition) => used.has(definition.key));
-  }, [transactions, definitions]);
+  const show = (next: { card?: string; attribute?: string; excluded?: boolean }) => {
+    const search = new URLSearchParams();
+    if (next.card) search.set('card', next.card);
+    if (next.card && next.attribute) search.set('attribute', next.attribute);
+    if (next.excluded) search.set('show', EXCLUDED);
+    setParams(search);
+    setLimit(PAGE_SIZE);
+  };
 
   const bankOf = useMemo(() => {
     const byProvider = new Map(banks.map((bank) => [bank.provider, bank]));
     return (tx: ClassifiedTransaction) => (tx.bank ? byProvider.get(tx.bank) : undefined);
   }, [banks]);
 
+  // how many transactions count on each card and attribute
+  const counts = useMemo(() => {
+    const result = new Map<string, number>();
+    const add = (key: string) => result.set(key, (result.get(key) ?? 0) + 1);
+    for (const tx of transactions) {
+      if (tx.excluded || !tx.credential) {
+        add(EXCLUDED);
+      } else {
+        add(tx.credential);
+        add(`${tx.credential}.${tx.attribute}`);
+      }
+    }
+    return result;
+  }, [transactions]);
+
+  // the cards that have transactions, in the order of the definitions
+  const cards = useMemo(
+    () => (definitions?.credentials ?? []).filter((definition) => counts.has(definition.key)),
+    [definitions, counts],
+  );
+  const selected: CredentialDefinition | undefined = definitions?.credentials.find((c) => c.key === card);
+  const selectedValues = credentials.find((c) => c.key === card)?.attributes;
+
   const matching = useMemo(() => {
     const words = query.trim().toLowerCase();
-    return (transactions ?? []).filter((tx) => {
-      if (filter === EXCLUDED && !tx.excluded) return false;
-      if (filter !== ALL && filter !== EXCLUDED && tx.credential !== filter) return false;
+    return transactions.filter((tx) => {
+      if (excludedOnly && !tx.excluded) return false;
+      if (card && (tx.excluded || tx.credential !== card)) return false;
+      if (attribute && tx.attribute !== attribute) return false;
       if (!words) return true;
       return [tx.counterpart, tx.description, tx.category, categoryName(tx, definitions, i18n.language), tx.bank, bankOf(tx)?.name, tx.account]
         .some((text) => text?.toLowerCase().includes(words));
     });
-  }, [transactions, bankOf, filter, query, definitions, i18n.language]);
+  }, [transactions, bankOf, card, attribute, excludedOnly, query, definitions, i18n.language]);
 
-  const counted = (transactions ?? []).filter((tx) => !tx.excluded).length;
-  const shown = matching.slice(0, limit);
+  const total = transactions.length;
+  const excluded = counts.get(EXCLUDED) ?? 0;
+
+  // the transactions that are shown, per month
+  const months = useMemo(() => {
+    const result: { month: string; transactions: ClassifiedTransaction[] }[] = [];
+    for (const tx of matching.slice(0, limit)) {
+      const month = tx.date.slice(0, 7);
+      if (result[result.length - 1]?.month !== month) {
+        result.push({ month, transactions: [] });
+      }
+      result[result.length - 1].transactions.push(tx);
+    }
+    return result;
+  }, [matching, limit]);
+  const shown = Math.min(limit, matching.length);
+
+  const options: FilterOption[] = [
+    { value: '', label: t('inspect_filter_all'), count: total },
+    ...cards.map((definition) => ({
+      value: definition.key,
+      label: translate(definition.name, i18n.language) ?? definition.key,
+      count: counts.get(definition.key) ?? 0,
+      icon: definition.key,
+    })),
+    ...(excluded > 0 ? [{ value: EXCLUDED, label: t('inspect_filter_excluded'), count: excluded }] : []),
+  ];
 
   return (
-    <Page
-      title={t('inspect_header')}
-      footer={<><Link to={`/${i18n.language}/review`} id="back-button">{t('inspect_back')}</Link><div></div></>}
-    >
-      {definitionsError !== undefined && <Alert kind="danger">{t('definitions_error')}</Alert>}
-      <p>{t('inspect_explanation')}</p>
-      {transactions && (
         <>
-          <p className="privacy-note">
-            {t('inspect_summary', { total: transactions.length, counted, excluded: transactions.length - counted })}
-          </p>
-          <div className="inspect-filters">
-            <label>
-              {t('inspect_filter')}
-              <select value={filter} onChange={(e) => { setFilter(e.target.value); setLimit(PAGE_SIZE); }}>
-                <option value={ALL}>{t('inspect_filter_all')}</option>
-                <option value={EXCLUDED}>{t('inspect_filter_excluded')}</option>
-                {cards.map((definition) => (
-                  <option key={definition.key} value={definition.key}>{translate(definition.name, i18n.language)}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              {t('inspect_search')}
-              <input
-                type="search"
-                value={query}
-                placeholder={t('inspect_search_placeholder')}
-                onChange={(e) => { setQuery(e.target.value); setLimit(PAGE_SIZE); }}
-              />
-            </label>
-          </div>
+          <p>{t('inspect_explanation')}</p>
+          <p className="privacy-note">{t('inspect_summary', { total, counted: total - excluded, excluded })}</p>
+
+          <CardFilter
+            options={options}
+            value={excludedOnly ? EXCLUDED : (card ?? '')}
+            onChange={(value) => show(value === EXCLUDED ? { excluded: true } : { card: value || undefined })}
+          />
+
+          {selected && (
+            <section className="selected-card" aria-label={translate(selected.name, i18n.language)}>
+              <div className="card-title">
+                <CardIcon credential={selected.key} />
+                <div>
+                  <h2>{translate(selected.name, i18n.language)}</h2>
+                  <p>{t('inspect_card_explanation')}</p>
+                </div>
+              </div>
+              <ul className="attribute-filter">
+                {selected.attributes
+                  .filter((a) => counts.has(`${selected.key}.${a.id}`))
+                  .map((a) => (
+                    <li key={a.id}>
+                      <button
+                        type="button"
+                        aria-pressed={attribute === a.id}
+                        onClick={() => show({ card: selected.key, attribute: attribute === a.id ? undefined : a.id })}
+                      >
+                        <span className="attribute-name">{translate(a.name, i18n.language)}</span>
+                        <span className="attribute-count">{t('review_transactions', { count: counts.get(`${selected.key}.${a.id}`) })}</span>
+                        {selectedValues?.[a.id] !== undefined && (
+                          <span className="attribute-value">
+                            {t('inspect_per_month', { amount: formatAttribute(a, a.id, selectedValues[a.id]) })}
+                          </span>
+                        )}
+                      </button>
+                    </li>
+                  ))}
+              </ul>
+              <Link className="card-transactions" to={`/${i18n.language}/review#card-${selected.key}`}>
+                <CardsIcon /> {t('inspect_to_card')}
+              </Link>
+            </section>
+          )}
+
+          <label className="inspect-search">
+            {t('inspect_search')}
+            <input
+              type="search"
+              value={query}
+              placeholder={t('inspect_search_placeholder')}
+              onChange={(e) => { setQuery(e.target.value); setLimit(PAGE_SIZE); }}
+            />
+          </label>
+
           {matching.length === 0 ? (
             <p>{t('inspect_none')}</p>
           ) : (
             <>
-              <ul className="transaction-list">
-                {shown.map((tx, i) => {
-                  const card = definitions?.credentials.find((definition) => definition.key === tx.credential);
-                  return (
-                    <li key={i} className={`transaction ${tx.excluded ? 'excluded' : ''}`}>
-                      <div className="transaction-main">
-                        <span className="transaction-name">{tx.counterpart || tx.description || '—'}</span>
-                        <span className={`transaction-amount ${tx.amount < 0 ? 'paid' : 'received'}`}>{formatAmount(tx)}</span>
-                      </div>
-                      {tx.counterpart && tx.description && <div className="transaction-description">{tx.description}</div>}
-                      <div className="transaction-meta">
-                        {bankOf(tx)?.logo_url && <BankLogo bank={bankOf(tx)} />}
-                        {[formatDate(tx.date), bankOf(tx) ? bankName(bankOf(tx)!) : tx.bank, tx.account].filter(Boolean).join(' · ')}
-                      </div>
-                      <div className="transaction-category">
-                        <span className="category" title={tx.category}>
-                          {tx.category ? categoryName(tx, definitions, i18n.language) : t('inspect_no_category')}
-                        </span>
-                        {tx.category && tx.confidence !== undefined && (
-                          <span className="confidence">{t('inspect_confidence', { percent: Math.round(tx.confidence * 100) })}</span>
-                        )}
-                      </div>
-                      <div className="transaction-outcome">
-                        {tx.excluded
-                          ? t(`inspect_excluded_${tx.excluded}`)
-                          : `${t('inspect_counted')} ${translate(card?.name, i18n.language) ?? tx.credential}`}
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-              <p className="privacy-note">{t('inspect_showing', { shown: shown.length, matching: matching.length })}</p>
-              {shown.length < matching.length && (
+              {months.map(({ month, transactions: inMonth }) => (
+                <section key={month} className="transaction-month">
+                  <h2>{formatMonth(month)}</h2>
+                  <ul className="transaction-list">
+                    {inMonth.map((tx, i) => {
+                      const definition = definitions?.credentials.find((c) => c.key === tx.credential);
+                      const name = tx.category ? categoryName(tx, definitions, i18n.language) : t('inspect_no_category');
+                      const cardName = translate(definition?.name, i18n.language) ?? tx.credential;
+                      return (
+                        <li key={i} className={`transaction ${tx.excluded ? 'excluded' : ''}`}>
+                          <CardIcon credential={tx.excluded ? undefined : tx.credential} />
+                          <div className="transaction-body">
+                            <div className="transaction-main">
+                              <span className="transaction-name">{tx.counterpart || tx.description || '—'}</span>
+                              <span className={`transaction-amount ${tx.amount < 0 ? 'paid' : 'received'}`}>{formatAmount(tx)}</span>
+                            </div>
+                            {tx.counterpart && tx.description && <div className="transaction-description">{tx.description}</div>}
+                            <div className="transaction-meta">
+                              {bankOf(tx)?.logo_url && <BankLogo bank={bankOf(tx)} />}
+                              {[formatDate(tx.date), bankOf(tx) ? bankName(bankOf(tx)!) : tx.bank, tx.account].filter(Boolean).join(' · ')}
+                            </div>
+                            <div className="transaction-category">
+                              {tx.excluded || !tx.credential ? (
+                                <>
+                                  <span className="category" title={tx.category}>{name}</span>
+                                  <span className="transaction-outcome">{t(`inspect_excluded_${tx.excluded}`)}</span>
+                                </>
+                              ) : (
+                                // from the transaction to its category and card
+                                <button
+                                  type="button"
+                                  className="category"
+                                  title={tx.category}
+                                  aria-label={t('inspect_show_category', { card: cardName, category: name })}
+                                  onClick={() => { show({ card: tx.credential, attribute: tx.attribute }); window.scrollTo?.(0, 0); }}
+                                >
+                                  {cardName} › {name}
+                                </button>
+                              )}
+                              {tx.category && tx.confidence !== undefined && (
+                                <span className="confidence">{t('inspect_confidence', { percent: Math.round(tx.confidence * 100) })}</span>
+                              )}
+                            </div>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              ))}
+              <p className="privacy-note">{t('inspect_showing', { shown, matching: matching.length })}</p>
+              {shown < matching.length && (
                 <button type="button" className="secondary" onClick={() => setLimit(limit + PAGE_SIZE)}>
                   {t('inspect_more')}
                 </button>
@@ -157,7 +322,5 @@ export default function InspectPage() {
             </>
           )}
         </>
-      )}
-    </Page>
   );
 }

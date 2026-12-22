@@ -1029,6 +1029,7 @@ button.secondary[disabled] {
 	gap: 12px;
 	margin: 1.5em 0 0;
 	cursor: pointer;
+	font-weight: normal;
 }
 
 .inspect-choice input[type="checkbox"] {
@@ -1044,24 +1045,253 @@ button.secondary[disabled] {
 	margin-top: 4px;
 }
 
-.inspect-filters {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 12px;
-	margin: 1em 0;
+.card-icon {
+	width: 32px;
+	height: 32px;
+	flex-shrink: 0;
+	border-radius: 50%;
+	display: inline-block;
 }
 
-.inspect-filters label {
+.card-icon-none {
+	background: #E3E3E3;
+}
+
+.card-title {
 	display: flex;
-	flex-direction: column;
+	align-items: center;
+	gap: 12px;
+}
+
+.card-title .card-icon {
+	width: 40px;
+	height: 40px;
+}
+
+.credential-names li {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.credential-names .card-icon {
+	width: 20px;
+	height: 20px;
+}
+
+.ui-icon {
+	width: 16px;
+	height: 16px;
+	vertical-align: -3px;
+	flex-shrink: 0;
+}
+
+.attribute-transactions {
+	display: inline-flex;
+	align-items: center;
 	gap: 4px;
-	flex: 1 1 200px;
+	margin-left: 12px;
+	padding: 1px 8px;
+	border-radius: 10px;
+	background: #EAF4F9;
+	color: #00508A;
+	font-weight: normal;
+	font-size: 13px;
+	text-decoration: none;
+	white-space: nowrap;
+}
+
+.attribute-transactions:hover {
+	text-decoration: underline;
+}
+
+.card-transactions {
+	display: inline-block;
+	margin-top: 10px;
 	font-size: 14px;
+}
+
+/* the two tabs of the result: cards and transactions */
+.tabs {
+	display: flex;
+	border-bottom: 1px solid #CFE4EF;
+	margin: 0 0 1em;
+}
+
+.tabs a {
+	flex: 1;
+	text-align: center;
+	padding: 10px 8px;
+	font-weight: bold;
+	color: #6E6E6E;
+	text-decoration: none;
+	border-bottom: 3px solid transparent;
+	margin-bottom: -1px;
+}
+
+.tabs a[aria-current="page"] {
+	color: #00508A;
+	border-bottom-color: #00508A;
+}
+
+.tabs .count,
+.card-filter .count {
+	font-weight: normal;
+	font-size: 12px;
+	color: #6E6E6E;
+}
+
+/* the cards as a filter: a dropdown with their icons */
+.card-filter {
+	position: relative;
+	margin: 0 0 12px;
+}
+
+.filter-title {
+	display: block;
+	font-size: 14px;
+	margin-bottom: 4px;
+}
+
+.filter-button,
+.filter-options button {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	width: 100%;
+	min-height: 44px;
+	padding: 6px 12px;
+	background: #FFFFFF;
+	border: none;
+	font: inherit;
+	font-size: 15px;
+	color: #484747;
+	text-align: left;
+	cursor: pointer;
+}
+
+.filter-button {
+	border: 1px solid #d6d6d6;
+	border-radius: 4px;
+}
+
+.filter-current {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex: 1;
+	min-width: 0;
+}
+
+.card-filter .card-icon {
+	width: 28px;
+	height: 28px;
+}
+
+.filter-label {
+	flex: 1;
+	font-weight: bold;
+}
+
+.filter-options {
+	position: absolute;
+	z-index: 10;
+	left: 0;
+	right: 0;
+	top: 100%;
+	margin: 4px 0 0;
+	padding: 4px 0;
+	list-style: none;
+	background: #FFFFFF;
+	border: 1px solid #d6d6d6;
+	border-radius: 4px;
+	box-shadow: 0 6px 18px rgba(0, 0, 0, 0.15);
+	max-height: 60vh;
+	overflow-y: auto;
+}
+
+.filter-options button:hover,
+.filter-options button[aria-selected="true"] {
+	background: #EAF4F9;
+}
+
+.selected-card {
+	background: #FFFFFF;
+	border: 1px solid #CFE4EF;
+	border-radius: 6px;
+	padding: 12px 16px;
+	margin-bottom: 12px;
+}
+
+.selected-card h2 {
+	font-family: 'Alexandria', Verdana, Arial, sans-serif;
+	font-size: 16px;
+	line-height: 22px;
 	margin: 0;
 }
 
-.inspect-filters select,
-.inspect-filters input {
+.selected-card p {
+	margin: 4px 0 0;
+	font-size: 14px;
+}
+
+.attribute-filter {
+	list-style: none;
+	padding: 0;
+	margin: 10px 0 0;
+}
+
+.attribute-filter button {
+	display: grid;
+	grid-template-columns: 1fr auto;
+	gap: 0 12px;
+	width: 100%;
+	text-align: left;
+	background: none;
+	border: none;
+	border-top: 1px solid #F0EDEA;
+	padding: 7px 8px;
+	margin: 0 -8px;
+	width: calc(100% + 16px);
+	font: inherit;
+	font-size: 14px;
+	color: #484747;
+	cursor: pointer;
+	border-radius: 4px;
+}
+
+.attribute-filter button[aria-pressed="true"] {
+	background: #EAF4F9;
+}
+
+.attribute-filter .attribute-name {
+	font-weight: bold;
+}
+
+.attribute-filter .attribute-value {
+	grid-column: 2;
+	grid-row: 1 / span 2;
+	align-self: center;
+	font-weight: bold;
+	white-space: nowrap;
+}
+
+.attribute-filter .attribute-count {
+	grid-column: 1;
+	color: #6E6E6E;
+	font-size: 13px;
+}
+
+.inspect-search {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	font-size: 14px;
+	font-weight: normal;
+	margin: 0 0 1em;
+}
+
+.inspect-search input {
 	font: inherit;
 	padding: 0.5em 0.6em;
 	border: 1px solid #d6d6d6;
@@ -1070,13 +1300,24 @@ button.secondary[disabled] {
 	min-width: 0;
 }
 
+.transaction-month h2 {
+	font-family: 'Alexandria', Verdana, Arial, sans-serif;
+	font-size: 14px;
+	color: #6E6E6E;
+	margin: 1.2em 0 0.5em;
+	text-transform: capitalize;
+}
+
 .transaction-list {
 	list-style: none;
 	padding: 0;
-	margin: 1em 0;
+	margin: 0;
 }
 
 .transaction {
+	display: flex;
+	gap: 12px;
+	align-items: flex-start;
 	background: #FFFFFF;
 	border: 1px solid #CFE4EF;
 	border-radius: 6px;
@@ -1088,6 +1329,11 @@ button.secondary[disabled] {
 .transaction.excluded {
 	border-color: #d6d6d6;
 	background: #FAFAFA;
+}
+
+.transaction-body {
+	flex: 1;
+	min-width: 0;
 }
 
 .transaction-main {
@@ -1122,8 +1368,18 @@ button.secondary[disabled] {
 
 .transaction-category .category {
 	background: #EAF4F9;
+	border: none;
 	border-radius: 4px;
-	padding: 1px 8px;
+	padding: 2px 8px;
+	font: inherit;
+	color: inherit;
+	text-align: left;
+}
+
+.transaction-category button.category {
+	color: #00508A;
+	text-decoration: underline;
+	cursor: pointer;
 }
 
 .transaction.excluded .category {

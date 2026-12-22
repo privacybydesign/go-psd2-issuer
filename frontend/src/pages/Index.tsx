@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { startSession, ApiError, deleteSession, getStatus } from '../api';
 import { StatusResponse } from '../types';
 import { FlowSteps, InfoHelper, PrivacyPolicyLink } from '../flow';
-import { Alert, Page, translate, useDefinitions } from '../components';
+import { Alert, CardIcon, Page, translate, useDefinitions } from '../components';
 
 export default function IndexPage() {
   const { t, i18n } = useTranslation();
@@ -83,6 +83,7 @@ export default function IndexPage() {
           <ul className="credential-names">
             {definitions.credentials.map((definition) => (
               <li key={definition.key} title={translate(definition.description, i18n.language)}>
+                <CardIcon credential={definition.key} />
                 {translate(definition.name, i18n.language)}
               </li>
             ))}

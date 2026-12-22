@@ -6,7 +6,7 @@ transactions. The user connects a bank account through
 service), enablenow categorizes the transactions with its
 [E1 engine](https://docs.enablenow.nl/categorization/engines/e1-engine/categories),
 and the issuer turns the categories into a set of small credentials. The user
-reviews the values and chooses which ones to add to the Yivi app.
+reviews the values, which are then all added to the Yivi app.
 
 Built on the same layout as [go-sms-issuer](https://github.com/privacybydesign/go-sms-issuer):
 a Go backend (`backend/`) serving a React frontend (`frontend/`), signing
@@ -171,6 +171,18 @@ by the issuer: they are kept in the session, so until the user finishes or
 cancels and for 30 minutes at most. Without the choice only the computed
 totals are kept. At enablenow the bank data is deleted after the analysis
 either way.
+
+The result is one screen with two tabs, the cards (`/review`) and the
+transactions (`/inspect`, only when the user chose to inspect). Every bank
+account is a card of its own.
+
+Navigation goes both ways. On the cards tab every amount and every card
+links to the transactions behind it (`/inspect?card=<key>&attribute=<id>`);
+on the transactions tab the cards are the filter (a dropdown), the selected card shows
+its amounts per category, and every transaction shows the icon of its card
+and a button to the category it counts on. The card icons in
+`frontend/public/images/cards/` are the `logo.png` files of the credentials
+in the pbdf-staging scheme; copy them again when a logo changes there.
 
 ## Demo verifier
 
