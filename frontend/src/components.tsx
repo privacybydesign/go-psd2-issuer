@@ -145,20 +145,22 @@ export function AttributeTable({
           return (
             <tr key={name} title={attribute?.e1}>
               <th>{translate(attribute?.name, i18n.language) ?? name}</th>
-              <td>
-                {format(attribute, name, value)}
-                {transactions && transactions.count > 0 && (
-                  <Link
-                    className="attribute-transactions"
-                    to={transactions.to}
-                    aria-label={t('review_transactions', { count: transactions.count })}
-                    title={t('review_transactions', { count: transactions.count })}
-                  >
-                    <TransactionsIcon />
-                    {transactions.count}
-                  </Link>
-                )}
-              </td>
+              <td>{format(attribute, name, value)}</td>
+              {transactionsOf && (
+                <td className="attribute-count">
+                  {transactions && transactions.count > 0 && (
+                    <Link
+                      className="attribute-transactions"
+                      to={transactions.to}
+                      aria-label={t('review_transactions', { count: transactions.count })}
+                      title={t('review_transactions', { count: transactions.count })}
+                    >
+                      <TransactionsIcon />
+                      {transactions.count}
+                    </Link>
+                  )}
+                </td>
+              )}
             </tr>
           );
         })}

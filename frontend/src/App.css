@@ -381,13 +381,20 @@ select {
 	text-align: left;
 	padding: 4px 0;
 	border-top: 1px solid #F0EDEA;
-	vertical-align: top;
+	vertical-align: middle;
+	line-height: 22px;
 }
 
 .attributes th {
 	font-weight: normal;
 	color: #6E6E6E;
 	width: 55%;
+}
+
+.attributes td.attribute-count {
+	text-align: right;
+	white-space: nowrap;
+	width: 1%;
 }
 
 .attributes td {
@@ -1089,16 +1096,26 @@ button.secondary[disabled] {
 .attribute-transactions {
 	display: inline-flex;
 	align-items: center;
+	justify-content: flex-end;
 	gap: 4px;
-	margin-left: 12px;
-	padding: 1px 8px;
-	border-radius: 10px;
+	height: 22px;
+	box-sizing: border-box;
+	padding: 0 8px;
+	border-radius: 11px;
 	background: #EAF4F9;
 	color: #00508A;
 	font-weight: normal;
 	font-size: 13px;
+	line-height: 1;
+	font-variant-numeric: tabular-nums;
 	text-decoration: none;
-	white-space: nowrap;
+	vertical-align: middle;
+}
+
+.attribute-transactions .ui-icon {
+	width: 14px;
+	height: 14px;
+	vertical-align: 0;
 }
 
 .attribute-transactions:hover {
@@ -1106,9 +1123,30 @@ button.secondary[disabled] {
 }
 
 .card-transactions {
-	display: inline-block;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
 	margin-top: 10px;
-	font-size: 14px;
+	height: 28px;
+	box-sizing: border-box;
+	padding: 0 12px;
+	border-radius: 14px;
+	background: #EAF4F9;
+	color: #00508A;
+	font-size: 13px;
+	line-height: 1;
+	text-decoration: none;
+}
+
+.card-transactions:hover,
+.attribute-transactions:hover {
+	text-decoration: underline;
+}
+
+.card-transactions .ui-icon {
+	width: 14px;
+	height: 14px;
+	vertical-align: 0;
 }
 
 /* the two tabs of the result: cards and transactions */
@@ -1186,6 +1224,12 @@ button.secondary[disabled] {
 .card-filter .card-icon {
 	width: 28px;
 	height: 28px;
+}
+
+.card-filter .bank-logo {
+	width: 24px;
+	height: 24px;
+	margin: 0 2px;
 }
 
 .filter-label {

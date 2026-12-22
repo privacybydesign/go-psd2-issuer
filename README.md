@@ -178,7 +178,8 @@ account is a card of its own.
 
 Navigation goes both ways. On the cards tab every amount and every card
 links to the transactions behind it (`/inspect?card=<key>&attribute=<id>`);
-on the transactions tab the cards are the filter (a dropdown), the selected card shows
+on the transactions tab the cards are the filter (a dropdown, with a second
+one for the bank account when there are several), the selected card shows
 its amounts per category, and every transaction shows the icon of its card
 and a button to the category it counts on. The card icons in
 `frontend/public/images/cards/` are the `logo.png` files of the credentials

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { BankLogo, bankName, CardIcon, CardsIcon, translate, useFormatAttribute } from '../components';
@@ -9,6 +9,9 @@ const PAGE_SIZE = 100;
 
 // The value of the "show" parameter for the transactions that count nowhere.
 const EXCLUDED = 'excluded';
+
+// accountKey identifies the bank account a transaction is on.
+const accountKey = (tx: ClassifiedTransaction) => `${tx.bank ?? ''}|${tx.account ?? ''}`;
 
 const attributeOf = (tx: ClassifiedTransaction, definitions: Definitions | undefined) =>
   definitions?.credentials.find((c) => c.key === tx.credential)?.attributes.find((a) => a.id === tx.attribute);
@@ -22,12 +25,13 @@ const categoryName = (tx: ClassifiedTransaction, definitions: Definitions | unde
   return translate(attribute?.name, language) ?? tx.category;
 };
 
-type FilterOption = { value: string; label: string; count: number; icon?: string };
+type FilterOption = { value: string; label: string; count: number; icon?: ReactNode };
 
-// CardFilter is a dropdown of the cards, each with its icon and its number of
-// transactions (a native select cannot show the icons).
-function CardFilter({ options, value, onChange }: { options: FilterOption[]; value: string; onChange: (value: string) => void }) {
-  const { t } = useTranslation();
+// IconFilter is a dropdown of options with an icon and a number of
+// transactions each (a native select cannot show the icons). It is used for
+// the cards and for the bank accounts.
+function IconFilter({ title, options, value, onChange }: { title: string; options: FilterOption[]; value: string; onChange: (value: string) => void }) {
+  const id = useId();
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const current = options.find((option) => option.value === value) ?? options[0];
@@ -47,7 +51,7 @@ function CardFilter({ options, value, onChange }: { options: FilterOption[]; val
 
   const content = (option: FilterOption) => (
     <>
-      {option.icon && <CardIcon credential={option.icon} />}
+      {option.icon}
       <span className="filter-label">{option.label}</span>
       <span className="count">{option.count}</span>
     </>
@@ -55,20 +59,20 @@ function CardFilter({ options, value, onChange }: { options: FilterOption[]; val
 
   return (
     <div className="card-filter" ref={root}>
-      <span className="filter-title" id="card-filter-title">{t('inspect_filter')}</span>
+      <span className="filter-title" id={`${id}-title`}>{title}</span>
       <button
         type="button"
         className="filter-button"
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-labelledby="card-filter-title card-filter-current"
+        aria-labelledby={`${id}-title ${id}-current`}
         onClick={() => setOpen(!open)}
       >
-        <span id="card-filter-current" className="filter-current">{content(current)}</span>
+        <span id={`${id}-current`} className="filter-current">{content(current)}</span>
         <span className="filter-arrow" aria-hidden="true">▾</span>
       </button>
       {open && (
-        <ul className="filter-options" role="listbox" aria-labelledby="card-filter-title">
+        <ul className="filter-options" role="listbox" aria-labelledby={`${id}-title`}>
           {options.map((option) => (
             <li key={option.value} role="presentation">
               <button
@@ -112,6 +116,7 @@ export function TransactionsPanel({
   const card = params.get('card') ?? undefined;
   const attribute = card ? (params.get('attribute') ?? undefined) : undefined;
   const excludedOnly = !card && params.get('show') === EXCLUDED;
+  const account = params.get('account') ?? undefined;
 
   const locale = i18n.language === 'en' ? 'en-GB' : 'nl-NL';
   const formatAmount = (tx: ClassifiedTransaction) =>
@@ -125,11 +130,13 @@ export function TransactionsPanel({
     return isNaN(date.getTime()) ? value : date.toLocaleDateString(locale, { month: 'long', year: 'numeric' });
   };
 
-  const show = (next: { card?: string; attribute?: string; excluded?: boolean }) => {
+  // show changes the card filter; the bank account that is chosen stays
+  const show = (next: { card?: string; attribute?: string; excluded?: boolean }, nextAccount = account) => {
     const search = new URLSearchParams();
     if (next.card) search.set('card', next.card);
     if (next.card && next.attribute) search.set('attribute', next.attribute);
     if (next.excluded) search.set('show', EXCLUDED);
+    if (nextAccount) search.set('account', nextAccount);
     setParams(search);
     setLimit(PAGE_SIZE);
   };
@@ -139,11 +146,29 @@ export function TransactionsPanel({
     return (tx: ClassifiedTransaction) => (tx.bank ? byProvider.get(tx.bank) : undefined);
   }, [banks]);
 
+  // the bank accounts the transactions are on, for the filter
+  const accounts = useMemo(() => {
+    const result = new Map<string, { tx: ClassifiedTransaction; count: number }>();
+    for (const tx of transactions) {
+      const key = accountKey(tx);
+      const entry = result.get(key);
+      if (entry) entry.count++;
+      else result.set(key, { tx, count: 1 });
+    }
+    return result;
+  }, [transactions]);
+  // an account that does not exist (anymore) filters nothing
+  const chosenAccount = account !== undefined && accounts.has(account) ? account : undefined;
+  const ofAccount = useMemo(
+    () => (chosenAccount === undefined ? transactions : transactions.filter((tx) => accountKey(tx) === chosenAccount)),
+    [transactions, chosenAccount],
+  );
+
   // how many transactions count on each card and attribute
   const counts = useMemo(() => {
     const result = new Map<string, number>();
     const add = (key: string) => result.set(key, (result.get(key) ?? 0) + 1);
-    for (const tx of transactions) {
+    for (const tx of ofAccount) {
       if (tx.excluded || !tx.credential) {
         add(EXCLUDED);
       } else {
@@ -152,7 +177,7 @@ export function TransactionsPanel({
       }
     }
     return result;
-  }, [transactions]);
+  }, [ofAccount]);
 
   // the cards that have transactions, in the order of the definitions
   const cards = useMemo(
@@ -164,7 +189,7 @@ export function TransactionsPanel({
 
   const matching = useMemo(() => {
     const words = query.trim().toLowerCase();
-    return transactions.filter((tx) => {
+    return ofAccount.filter((tx) => {
       if (excludedOnly && !tx.excluded) return false;
       if (card && (tx.excluded || tx.credential !== card)) return false;
       if (attribute && tx.attribute !== attribute) return false;
@@ -172,9 +197,9 @@ export function TransactionsPanel({
       return [tx.counterpart, tx.description, tx.category, categoryName(tx, definitions, i18n.language), tx.bank, bankOf(tx)?.name, tx.account]
         .some((text) => text?.toLowerCase().includes(words));
     });
-  }, [transactions, bankOf, card, attribute, excludedOnly, query, definitions, i18n.language]);
+  }, [ofAccount, bankOf, card, attribute, excludedOnly, query, definitions, i18n.language]);
 
-  const total = transactions.length;
+  const total = ofAccount.length;
   const excluded = counts.get(EXCLUDED) ?? 0;
 
   // the transactions that are shown, per month
@@ -197,9 +222,19 @@ export function TransactionsPanel({
       value: definition.key,
       label: translate(definition.name, i18n.language) ?? definition.key,
       count: counts.get(definition.key) ?? 0,
-      icon: definition.key,
+      icon: <CardIcon credential={definition.key} />,
     })),
     ...(excluded > 0 ? [{ value: EXCLUDED, label: t('inspect_filter_excluded'), count: excluded }] : []),
+  ];
+
+  const accountOptions: FilterOption[] = [
+    { value: '', label: t('inspect_account_all'), count: transactions.length },
+    ...[...accounts].map(([key, { tx, count }]) => ({
+      value: key,
+      label: tx.account || (bankOf(tx) ? bankName(bankOf(tx)!) : (tx.bank ?? '—')),
+      count,
+      icon: bankOf(tx)?.logo_url ? <BankLogo bank={bankOf(tx)} /> : undefined,
+    })),
   ];
 
   return (
@@ -207,7 +242,16 @@ export function TransactionsPanel({
           <p>{t('inspect_explanation')}</p>
           <p className="privacy-note">{t('inspect_summary', { total, counted: total - excluded, excluded })}</p>
 
-          <CardFilter
+          {accounts.size > 1 && (
+            <IconFilter
+              title={t('inspect_account')}
+              options={accountOptions}
+              value={chosenAccount ?? ''}
+              onChange={(value) => show({ card, attribute, excluded: excludedOnly }, value || undefined)}
+            />
+          )}
+          <IconFilter
+            title={t('inspect_filter')}
             options={options}
             value={excludedOnly ? EXCLUDED : (card ?? '')}
             onChange={(value) => show(value === EXCLUDED ? { excluded: true } : { card: value || undefined })}

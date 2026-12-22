@@ -139,10 +139,39 @@ describe('the transactions tab', () => {
 
     fireEvent.click(within(card).getByRole('link', { name: 'See this card' }));
     // the cards tab of the same screen
-    expect(await screen.findAllByRole('link', { name: 'See the transaction on this card' })).toHaveLength(2);
+    expect(await screen.findAllByRole('link', { name: 'See the transaction for this card' })).toHaveLength(2);
     expect(screen.getByRole('link', { name: /^Cards/ })).toHaveAttribute('aria-current', 'page');
     fireEvent.click(screen.getByRole('link', { name: /^Transactions/ }));
     expect(await screen.findByText('Employer Ltd')).toBeInTheDocument();
+  });
+
+  it('filters on a bank account when there are several', async () => {
+    renderInspectPage();
+    await screen.findByText('Employer Ltd');
+
+    fireEvent.click(screen.getByRole('button', { name: /^Bank account All bank accounts\s*3$/ }));
+    // an account by its IBAN, an account without one by its bank
+    expect(screen.getByRole('option', { name: /^Rabobank\s*1$/ })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /^ABNANL2A\s*1$/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('option', { name: /^NL02RABO0123456789\s*1$/ }));
+
+    expect(screen.getByText('Employer Ltd')).toBeInTheDocument();
+    expect(screen.queryByText('Landlord')).not.toBeInTheDocument();
+    expect(screen.queryByText('J. Jansen')).not.toBeInTheDocument();
+    // the counts and the cards follow the account
+    expect(screen.getByText('1 transactions, 1 counted on a card and 0 not counted.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Show All transactions\s*1$/ }));
+    expect(screen.queryByRole('option', { name: /^Housing/ })).not.toBeInTheDocument();
+    // choosing a card keeps the account
+    fireEvent.click(screen.getByRole('option', { name: /^Income\s*1$/ }));
+    expect(screen.getByRole('button', { name: /^Bank account NL02RABO0123456789/ })).toBeInTheDocument();
+  });
+
+  it('shows no bank account filter for a single account', async () => {
+    vi.mocked(api.getTransactions).mockResolvedValue({ transactions: [transactions[0]] });
+    renderInspectPage();
+    await screen.findByText('Employer Ltd');
+    expect(screen.queryByRole('button', { name: /^Bank account/ })).not.toBeInTheDocument();
   });
 
   it('leads from a transaction to its category and card', async () => {

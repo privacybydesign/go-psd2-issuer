@@ -112,7 +112,7 @@ describe('ReviewPage', () => {
     renderReviewPage();
 
     const income = (await screen.findByRole('heading', { name: 'Income' })).closest('li')!;
-    expect(await within(income).findByRole('link', { name: 'See the 2 transactions on this card' })).toBeInTheDocument();
+    expect(await within(income).findByRole('link', { name: 'See the 2 transactions for this card' })).toBeInTheDocument();
     // only amounts with transactions link to them
     expect(within(income).getAllByRole('link', { name: /^\d+ transactions?$/ })).toHaveLength(1);
     const housing = screen.getByRole('heading', { name: 'Housing' }).closest('li')!;
