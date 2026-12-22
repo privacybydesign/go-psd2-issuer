@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -275,4 +276,66 @@ func TestListJobsByExternalUser(t *testing.T) {
 	jobs, err := client.ListCategorizationJobs(t.Context(), JobFilter{ExternalUserId: "ext-1"})
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
+}
+
+func TestDeleteConsent(t *testing.T) {
+	client, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodDelete, r.Method)
+		require.Equal(t, "/v2/consents/c1", r.URL.Path)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	require.NoError(t, client.DeleteConsent(t.Context(), "c1"))
+}
+
+func TestListProviders(t *testing.T) {
+	client, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/Providers", r.URL.Path)
+		_, _ = w.Write([]byte(`{"data":[{"providerKey":"INGBNL2A","name":"ING","countryCode":"nl","logoUrl":"https://api.example/ing.svg","priority":1}]}`))
+	})
+	providers, err := client.ListProviders(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, []Provider{{ProviderKey: "INGBNL2A", Name: "ING", CountryCode: "nl", LogoUrl: "https://api.example/ing.svg"}}, providers)
+}
+
+func TestListProvidersError(t *testing.T) {
+	client, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	})
+	_, err := client.ListProviders(t.Context())
+	var apiErr *ApiError
+	require.ErrorAs(t, err, &apiErr)
+	require.Equal(t, http.StatusForbidden, apiErr.StatusCode)
+	require.Contains(t, apiErr.Error(), "403")
+}
+
+func TestListConsentsFollowsPages(t *testing.T) {
+	var pages []string
+	client, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/v2/consents", r.URL.Path)
+		require.Equal(t, "100", r.URL.Query().Get("PageSize"))
+		page := r.URL.Query().Get("PageNumber")
+		pages = append(pages, page)
+		count := 100
+		if page == "2" {
+			count = 3
+		}
+		consents := make([]map[string]string, count)
+		for i := range consents {
+			consents[i] = map[string]string{"id": "c" + page + "-" + strconv.Itoa(i), "status": "TIMEDOUT"}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": consents})
+	})
+	consents, err := client.ListConsents(t.Context())
+	require.NoError(t, err)
+	require.Len(t, consents, 103)
+	require.Equal(t, []string{"1", "2"}, pages)
+	require.Equal(t, "c2-2", consents[102].Id)
+}
+
+func TestListConsentsError(t *testing.T) {
+	client, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	_, err := client.ListConsents(t.Context())
+	require.Error(t, err)
 }

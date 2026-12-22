@@ -300,6 +300,8 @@ export function TransactionsPanel({
               value={query}
               placeholder={t('inspect_search_placeholder')}
               onChange={(e) => { setQuery(e.target.value); setLimit(PAGE_SIZE); }}
+              // the tab sits inside the form that adds the cards: Enter must
+              // not submit it
               onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
             />
           </label>

@@ -97,3 +97,80 @@ func TestFakeJobForUnknownUser(t *testing.T) {
 	_, err := fake.CreateCategorizationJob(t.Context(), JobRequest{Engine: "e1", UserId: "nope"})
 	require.Error(t, err)
 }
+
+func TestFakeDeleteConsent(t *testing.T) {
+	fake := NewFakeClient()
+	ctx := t.Context()
+	user, err := fake.CreateUser(ctx, "ext-1")
+	require.NoError(t, err)
+	first := consentFromURL(t, fake, url.Values{"user_id": {user.Id}})
+	second := consentFromURL(t, fake, url.Values{"user_id": {user.Id}})
+
+	require.NoError(t, fake.DeleteConsent(ctx, first))
+	require.Contains(t, fake.Deleted, first)
+	_, err = fake.GetConsent(ctx, first)
+	require.Error(t, err)
+	// the other bank is untouched
+	_, err = fake.GetConsent(ctx, second)
+	require.NoError(t, err)
+
+	var apiErr *ApiError
+	require.ErrorAs(t, fake.DeleteConsent(ctx, first), &apiErr)
+	require.Equal(t, 404, apiErr.StatusCode)
+}
+
+func TestFakeProvidersCoverTheBanksOfAUser(t *testing.T) {
+	fake := NewFakeClient()
+	ctx := t.Context()
+	providers, err := fake.ListProviders(ctx)
+	require.NoError(t, err)
+	names := map[string]string{}
+	for _, p := range providers {
+		require.NotEmpty(t, p.LogoUrl)
+		names[p.ProviderKey] = p.Name
+	}
+	require.Equal(t, "Fake Bank", names["fake-bank"])
+	require.Equal(t, "Fake Bank 2", names["fake-bank-2"])
+
+	// the banks a user ends up with are among them
+	user, err := fake.CreateUser(ctx, "ext-1")
+	require.NoError(t, err)
+	for range 2 {
+		consent, err := fake.GetConsent(ctx, consentFromURL(t, fake, url.Values{"user_id": {user.Id}}))
+		require.NoError(t, err)
+		require.Contains(t, names, consent.ProviderKey)
+	}
+}
+
+func TestFakeJobOfAConsentCanFail(t *testing.T) {
+	fake := NewFakeClient()
+	ctx := t.Context()
+	user, err := fake.CreateUser(ctx, "ext-1")
+	require.NoError(t, err)
+	first := consentFromURL(t, fake, url.Values{"user_id": {user.Id}})
+	second := consentFromURL(t, fake, url.Values{"user_id": {user.Id}})
+
+	job, err := fake.CreateCategorizationJob(ctx, JobRequest{Engine: "e1", Profile: "retail", UserId: user.Id})
+	require.NoError(t, err)
+	fake.FailJobs(second)
+
+	jobs, err := fake.ListCategorizationJobs(ctx, JobFilter{ExternalUserId: "ext-1"})
+	require.NoError(t, err)
+	require.Len(t, jobs, 2)
+	for _, j := range jobs {
+		got, err := fake.GetCategorizationJob(ctx, j.Id)
+		require.NoError(t, err)
+		if j.ConsentId == second {
+			require.Equal(t, JobFailed, got.Status)
+		} else {
+			require.Equal(t, first, j.ConsentId)
+			require.NotEqual(t, JobFailed, got.Status)
+		}
+	}
+	require.NotEmpty(t, job.Id)
+
+	_, err = fake.GetCategorizationJob(ctx, "unknown")
+	var apiErr *ApiError
+	require.ErrorAs(t, err, &apiErr)
+	require.Equal(t, 404, apiErr.StatusCode)
+}

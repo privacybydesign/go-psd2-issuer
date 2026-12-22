@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"psd2-issuer/credentials"
 	"psd2-issuer/enablenow"
@@ -35,7 +36,7 @@ func main() {
 	list := flag.Bool("list", false, "list all consents of the client")
 	flag.Parse()
 	if *list {
-		if err := listConsents(*configPath); err != nil {
+		if err := listConsents(*configPath, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
 			os.Exit(1)
 		}
@@ -137,7 +138,7 @@ func run(configPath, consentId string) error {
 // listConsents prints every consent of the client. Consents that can still
 // give access to bank data are marked; the others (never completed, revoked
 // or failed) hold nothing.
-func listConsents(configPath string) error {
+func listConsents(configPath string, out io.Writer) error {
 	raw, err := os.ReadFile(configPath)
 	if err != nil {
 		return err
@@ -165,8 +166,8 @@ func listConsents(configPath string) error {
 		if c.DateRequested != nil {
 			requested = c.DateRequested.Format("2006-01-02 15:04")
 		}
-		fmt.Printf("%s %s  %-14s %-10s requested %s\n", mark, c.Id, c.Status, c.ProviderKey, requested)
+		_, _ = fmt.Fprintf(out, "%s %s  %-14s %-10s requested %s\n", mark, c.Id, c.Status, c.ProviderKey, requested)
 	}
-	fmt.Printf("%d consents, %d that can still give access to bank data (*)\n", len(consents), active)
+	_, _ = fmt.Fprintf(out, "%d consents, %d that can still give access to bank data (*)\n", len(consents), active)
 	return nil
 }

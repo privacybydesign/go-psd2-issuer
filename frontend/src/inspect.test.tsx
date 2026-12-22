@@ -13,6 +13,7 @@ vi.mock('./api', async (importOriginal) => ({
   finishConnecting: vi.fn(),
   getTransactions: vi.fn(),
   getDefinitions: vi.fn(),
+  issue: vi.fn(),
 }));
 
 const text = (en: string) => ({ en, nl: en });
@@ -172,6 +173,22 @@ describe('the transactions tab', () => {
     renderInspectPage();
     await screen.findByText('Employer Ltd');
     expect(screen.queryByRole('button', { name: /^Bank account/ })).not.toBeInTheDocument();
+  });
+
+  it('does not submit the form that adds the cards when Enter is pressed in the search box', async () => {
+    renderInspectPage();
+    await screen.findByText('Employer Ltd');
+    const search = screen.getByRole('searchbox');
+    // the tab sits inside that form
+    expect(search.closest('form')).not.toBeNull();
+
+    fireEvent.change(search, { target: { value: 'salary' } });
+    // a browser submits the form on Enter unless the key press is cancelled:
+    // fireEvent returns false when it was
+    expect(fireEvent.keyDown(search, { key: 'Enter' })).toBe(false);
+    expect(fireEvent.keyDown(search, { key: 'a' })).toBe(true);
+    expect(screen.getByText('Employer Ltd')).toBeInTheDocument();
+    expect(api.issue).not.toHaveBeenCalled();
   });
 
   it('leads from a transaction to its category and card', async () => {
