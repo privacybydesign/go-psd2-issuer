@@ -300,6 +300,7 @@ export function TransactionsPanel({
               value={query}
               placeholder={t('inspect_search_placeholder')}
               onChange={(e) => { setQuery(e.target.value); setLimit(PAGE_SIZE); }}
+              onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
             />
           </label>
 
