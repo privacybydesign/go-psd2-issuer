@@ -42,6 +42,23 @@ monthly averages), plus bankaccount. Modeled on go-sms-issuer.
   normpremie, every January); add the new version when they change,
   otherwise the last one keeps being used.
 
+## Security
+
+- `backend/security.go`: response headers (CSP and friends), the encryption
+  of sessions at rest, and `safeLogoURL`. The CSP's `connect-src` is built
+  from the configured IRMA server URLs; a new host the frontend talks to, or
+  loads scripts, styles or fonts from, has to be added there or the browser
+  blocks it.
+- Sessions are stored under `storageKey(id)` and sealed with a key derived
+  from the id (`sealSession`/`openSession`). So a session can only be found
+  through its cookie: never add a lookup by another field, and never log or
+  store a session id.
+- The session cookie is `SameSite=Strict` and `__Host-` prefixed over HTTPS
+  (`state.sessionCookieName()`). The redirect back from enablenow still
+  works, because only the API calls of the callback page need the cookie.
+- Unsafe methods from other origins are refused by
+  `http.NewCrossOriginProtection` in `NewServer`.
+
 ## Gotchas
 
 - enablenow responses are inconsistently wrapped in `{"data": ...}`;

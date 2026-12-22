@@ -185,6 +185,35 @@ and a button to the category it counts on. The card icons in
 `frontend/public/images/cards/` are the `logo.png` files of the credentials
 in the pbdf-staging scheme; copy them again when a logo changes there.
 
+## Security
+
+- **Session cookie.** The session id is 130 random bits in a cookie that is
+  `HttpOnly`, `SameSite=Strict` and, over HTTPS, `Secure` with the `__Host-`
+  prefix (the browser then only accepts it from this exact host). The page
+  enablenow redirects back to is loaded without the cookie; the API calls
+  that page makes are same-site and carry it. A session lives 30 minutes.
+- **State.** The consent id that comes back from the AppScreen is only
+  accepted with the session's `state`, compared in constant time.
+- **Sessions at rest.** The storage never holds a session id. A session is
+  stored under a hash of its id and encrypted (AES-256-GCM) with a key
+  derived from the id, so the cookie is the only way to read it: a dump or
+  backup of Redis shows neither bank data nor anything a session can be taken
+  over with. Only the enablenow user ids to clean up are stored readable.
+- **Requests from other sites.** State-changing requests are refused unless
+  the browser says they come from our own pages (`Sec-Fetch-Site`, `Origin`),
+  on top of `SameSite`.
+- **Headers.** A Content-Security-Policy that allows only our own script,
+  styles and fonts, images over HTTPS (the bank logos) and connections to
+  this backend and the configured Yivi server(s); no framing; no referrer
+  (the callback URL carries the state and consent id); `nosniff`; HSTS over
+  HTTPS; `Cache-Control: no-store` on everything under `/api` except the
+  definitions.
+- **Limits.** Starting a session is rate-limited per IP, request bodies and
+  headers are capped, and slow requests time out.
+
+A session is bound to its cookie and nothing else: whoever has the cookie
+within those 30 minutes has the session. Deploy behind HTTPS only.
+
 ## Demo verifier
 
 `/<lang>/verifier` (e.g. `/nl/verifier`) is a demo verifier that gives an
@@ -272,7 +301,8 @@ See [`config.example.json`](config.example.json).
 
 - `public_url`: externally reachable base URL. The AppScreen redirects back to
   `<public_url>/callback`; register that URL as redirect URI in the enablenow
-  Management Portal. Session cookies are `Secure` when it starts with `https://`.
+  Management Portal. It must be `https://`; plain `http://` is only accepted
+  for localhost. See [Security](#security).
 - `credential_prefix` builds the credential ids (`<prefix>.income`, ...);
   `credentials` can override single ids, e.g.
   `{"income": "pbdf.pbdf.income"}`.

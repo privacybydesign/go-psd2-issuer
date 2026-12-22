@@ -71,9 +71,16 @@ func TestRedisSessionStorage(t *testing.T) {
 
 	session := NewSession(time.Now())
 	require.NoError(t, storage.Put(session))
-	require.True(t, mr.Exists("test:session:"+session.Id))
+	// stored under a hash of the id, and unreadable without the id
+	require.False(t, mr.Exists("test:session:"+session.Id))
+	require.True(t, mr.Exists("test:session:"+storageKey(session.Id)))
+	stored, err := mr.Get("test:session:" + storageKey(session.Id))
+	require.NoError(t, err)
+	require.NotContains(t, stored, session.Id)
+	require.NotContains(t, stored, session.State)
+	require.NotContains(t, stored, "status")
 	mr.FastForward(SessionTTL + time.Second)
-	_, err := storage.Get(session.Id)
+	_, err = storage.Get(session.Id)
 	require.ErrorIs(t, err, ErrSessionNotFound)
 }
 

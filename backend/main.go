@@ -191,6 +191,14 @@ func createServerState(config *Config) (*ServerState, error) {
 		slog.Info("demo verifier enabled", "irma_server_url", irmaServerUrl)
 	}
 
+	// the session cookie is only safe over HTTPS
+	if !strings.HasPrefix(config.PublicUrl, "https://") {
+		if !isLocalURL(config.PublicUrl) {
+			return nil, fmt.Errorf("public_url must be https (only localhost may use http): %q", config.PublicUrl)
+		}
+		slog.Warn("serving over plain http: the session cookie is not marked Secure; for local development only")
+	}
+
 	return &ServerState{
 		irmaServerURL:    config.IrmaServerUrl,
 		publicURL:        config.PublicUrl,

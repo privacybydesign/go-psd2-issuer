@@ -33,8 +33,36 @@ import (
 const maxRequestBodyBytes = 4096
 
 // sessionCookieName holds the session id. The cookie is HttpOnly and
-// SameSite=Lax, so it is sent along when enablenow redirects back to us.
+// SameSite=Strict: no request another site starts carries it. That includes
+// the page load when enablenow redirects back to /callback, which does not
+// need it; the API calls that page then makes are our own and do carry it.
+// Over HTTPS the name gets the __Host- prefix, so the browser only accepts
+// it from this exact host, with Secure and Path=/.
 const sessionCookieName = "psd2_issuer_session"
+
+func (state *ServerState) sessionCookieName() string {
+	if state.secureCookies {
+		return "__Host-" + sessionCookieName
+	}
+	return sessionCookieName
+}
+
+// setSessionCookie sets the session cookie, or clears it for an empty value.
+func setSessionCookie(state *ServerState, w http.ResponseWriter, value string) {
+	maxAge := int(SessionTTL.Seconds())
+	if value == "" {
+		maxAge = -1
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     state.sessionCookieName(),
+		Value:    value,
+		Path:     "/",
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   state.secureCookies,
+		SameSite: http.SameSiteStrictMode,
+	})
+}
 
 const ErrorRateLimit = "error:ratelimit"
 const ErrorInternal = "error:internal"
@@ -190,9 +218,16 @@ func NewServer(state *ServerState, config ServerConfig) (*Server, error) {
 	router.PathPrefix("/").Handler(SpaHandler{staticPath: staticPath, indexPath: "index.html"})
 
 	addr := fmt.Sprintf("%v:%v", config.Host, config.Port)
+	// requests that change something are only accepted from our own pages:
+	// a browser says where a request comes from (Sec-Fetch-Site, Origin)
+	csrf := http.NewCrossOriginProtection()
 	srv := &http.Server{
-		Handler: router,
+		Handler: securityHeaders(csrf.Handler(router), state),
 		Addr:    addr,
+		// a slow or oversized request cannot hold a connection
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16 << 10,
 		// fetching a year of transactions can take a while
 		WriteTimeout: 60 * time.Second,
 		ReadTimeout:  15 * time.Second,
@@ -230,7 +265,7 @@ func handleStart(state *ServerState, w http.ResponseWriter, r *http.Request) {
 	}
 
 	// a new start replaces any previous session of this browser
-	if old := sessionIdFromCookie(r); old != "" {
+	if old := sessionIdFromCookie(state, r); old != "" {
 		deleteSession(r.Context(), state, old)
 	}
 
@@ -252,15 +287,7 @@ func handleStart(state *ServerState, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    session.Id,
-		Path:     "/",
-		MaxAge:   int(SessionTTL.Seconds()),
-		HttpOnly: true,
-		Secure:   state.secureCookies,
-		SameSite: http.SameSiteLaxMode,
-	})
+	setSessionCookie(state, w, session.Id)
 
 	writeJson(w, http.StatusOK, StartResponse{Url: consentURL(state, session)})
 }
@@ -435,7 +462,7 @@ func bankStatuses(ctx context.Context, state *ServerState, s *Session) []BankSta
 		bank := BankStatus{Id: i, Provider: c.ProviderKey, Status: c.Status}
 		if provider, ok := state.providers.get(ctx, state.enablenow, c.ProviderKey); ok {
 			bank.Name = provider.Name
-			bank.LogoUrl = provider.LogoUrl
+			bank.LogoUrl = safeLogoURL(provider.LogoUrl)
 		}
 		banks = append(banks, bank)
 	}
@@ -488,7 +515,7 @@ func handleRemoveBank(state *ServerState, w http.ResponseWriter, r *http.Request
 // handleStatus advances the session as far as possible and reports where it is.
 func handleStatus(state *ServerState, w http.ResponseWriter, r *http.Request) {
 	endpoint := r.URL.Path
-	id := sessionIdFromCookie(r)
+	id := sessionIdFromCookie(state, r)
 	if id == "" {
 		respondWithErr(w, http.StatusNotFound, ErrorSessionNotFound, "no session cookie", nil, "endpoint", endpoint)
 		return
@@ -593,18 +620,10 @@ func handleIssue(state *ServerState, w http.ResponseWriter, r *http.Request) {
 
 // handleDelete forgets the session and deletes its enablenow user.
 func handleDelete(state *ServerState, w http.ResponseWriter, r *http.Request) {
-	if id := sessionIdFromCookie(r); id != "" {
+	if id := sessionIdFromCookie(state, r); id != "" {
 		deleteSession(r.Context(), state, id)
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		HttpOnly: true,
-		Secure:   state.secureCookies,
-		SameSite: http.SameSiteLaxMode,
-	})
+	setSessionCookie(state, w, "")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -625,8 +644,8 @@ func deleteSession(ctx context.Context, state *ServerState, id string) {
 
 // -----------------------------------------------------------------------------------
 
-func sessionIdFromCookie(r *http.Request) string {
-	cookie, err := r.Cookie(sessionCookieName)
+func sessionIdFromCookie(state *ServerState, r *http.Request) string {
+	cookie, err := r.Cookie(state.sessionCookieName())
 	if err != nil {
 		return ""
 	}
@@ -637,7 +656,7 @@ func sessionIdFromCookie(r *http.Request) string {
 // error response and returning false when there is none.
 func sessionFromRequest(state *ServerState, w http.ResponseWriter, r *http.Request) (*Session, bool) {
 	endpoint := r.URL.Path
-	id := sessionIdFromCookie(r)
+	id := sessionIdFromCookie(state, r)
 	if id == "" {
 		respondWithErr(w, http.StatusNotFound, ErrorSessionNotFound, "no session cookie", nil, "endpoint", endpoint)
 		return nil, false

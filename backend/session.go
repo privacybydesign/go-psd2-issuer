@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"psd2-issuer/credentials"
@@ -174,20 +173,16 @@ func NewInMemorySessionStorage() *InMemorySessionStorage {
 func (s *InMemorySessionStorage) Get(id string) (*Session, error) {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
-	entry, ok := s.sessions[id]
+	entry, ok := s.sessions[storageKey(id)]
 	if !ok || s.now().After(entry.expiry) {
-		delete(s.sessions, id)
+		delete(s.sessions, storageKey(id))
 		return nil, ErrSessionNotFound
 	}
-	var session Session
-	if err := json.Unmarshal(entry.data, &session); err != nil {
-		return nil, err
-	}
-	return &session, nil
+	return openSession(id, entry.data)
 }
 
 func (s *InMemorySessionStorage) Put(session *Session) error {
-	data, err := json.Marshal(session)
+	data, err := sealSession(session)
 	if err != nil {
 		return err
 	}
@@ -200,14 +195,14 @@ func (s *InMemorySessionStorage) Put(session *Session) error {
 			delete(s.sessions, id)
 		}
 	}
-	s.sessions[session.Id] = inMemorySession{data: data, expiry: session.CreatedAt.Add(SessionTTL)}
+	s.sessions[storageKey(session.Id)] = inMemorySession{data: data, expiry: session.CreatedAt.Add(SessionTTL)}
 	return nil
 }
 
 func (s *InMemorySessionStorage) Delete(id string) error {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
-	delete(s.sessions, id)
+	delete(s.sessions, storageKey(id))
 	return nil
 }
 
@@ -248,8 +243,9 @@ func NewRedisSessionStorage(client *redis.Client, namespace string) *RedisSessio
 	return &RedisSessionStorage{client: client, namespace: namespace}
 }
 
+// key is where a session is stored: under a hash of its id, never the id.
 func (s *RedisSessionStorage) key(id string) string {
-	return fmt.Sprintf("%s:session:%s", s.namespace, id)
+	return fmt.Sprintf("%s:session:%s", s.namespace, storageKey(id))
 }
 
 func (s *RedisSessionStorage) Get(id string) (*Session, error) {
@@ -260,15 +256,11 @@ func (s *RedisSessionStorage) Get(id string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	var session Session
-	if err := json.Unmarshal(data, &session); err != nil {
-		return nil, err
-	}
-	return &session, nil
+	return openSession(id, data)
 }
 
 func (s *RedisSessionStorage) Put(session *Session) error {
-	data, err := json.Marshal(session)
+	data, err := sealSession(session)
 	if err != nil {
 		return err
 	}
