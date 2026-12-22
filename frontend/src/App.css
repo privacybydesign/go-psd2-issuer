@@ -961,3 +961,121 @@ button.secondary[disabled] {
 	opacity: 0.5;
 	cursor: default;
 }
+
+/* choosing to inspect the categorization, and the list of transactions */
+.inspect-choice {
+	display: flex;
+	align-items: flex-start;
+	gap: 12px;
+	margin: 1.5em 0 0;
+	cursor: pointer;
+}
+
+.inspect-choice input[type="checkbox"] {
+	width: 20px;
+	height: 20px;
+	margin: 2px 0 0;
+	flex-shrink: 0;
+	accent-color: #E12747;
+}
+
+.inspect-choice .privacy-note {
+	display: block;
+	margin-top: 4px;
+}
+
+.inspect-filters {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 12px;
+	margin: 1em 0;
+}
+
+.inspect-filters label {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	flex: 1 1 200px;
+	font-size: 14px;
+	margin: 0;
+}
+
+.inspect-filters select,
+.inspect-filters input {
+	font: inherit;
+	padding: 0.5em 0.6em;
+	border: 1px solid #d6d6d6;
+	border-radius: 4px;
+	background: #FFFFFF;
+	min-width: 0;
+}
+
+.transaction-list {
+	list-style: none;
+	padding: 0;
+	margin: 1em 0;
+}
+
+.transaction {
+	background: #FFFFFF;
+	border: 1px solid #CFE4EF;
+	border-radius: 6px;
+	padding: 10px 14px;
+	margin-bottom: 8px;
+	font-size: 14px;
+}
+
+.transaction.excluded {
+	border-color: #d6d6d6;
+	background: #FAFAFA;
+}
+
+.transaction-main {
+	display: flex;
+	justify-content: space-between;
+	gap: 1em;
+	font-weight: bold;
+}
+
+.transaction-name {
+	overflow-wrap: anywhere;
+}
+
+.transaction-amount {
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+}
+
+.transaction-description,
+.transaction-meta {
+	color: #6E6E6E;
+	overflow-wrap: anywhere;
+}
+
+.transaction-category {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 8px;
+	margin-top: 6px;
+}
+
+.transaction-category .category {
+	background: #EAF4F9;
+	border-radius: 4px;
+	padding: 1px 8px;
+}
+
+.transaction.excluded .category {
+	background: #EEEEEE;
+}
+
+.transaction-category .confidence,
+.transaction-outcome {
+	color: #6E6E6E;
+}
+
+.transaction.excluded .transaction-outcome {
+	color: #484747;
+	font-style: italic;
+}

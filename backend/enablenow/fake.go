@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -233,6 +234,32 @@ var fakeSideTransactions = []fakeMonthly{
 	{27, 250.00, "other.private_transfer", "", "NL91ABNA0417164300"},
 }
 
+// fakeCounterparts names the other party of the synthetic transactions, so
+// they are recognizable in a list.
+var fakeCounterparts = map[string]string{
+	"income.salary":                      "Werkgever B.V.",
+	"income.other":                       "Marktplaats verkoop",
+	"subsidy.health":                     "Belastingdienst zorgtoeslag",
+	"subsidy.rent":                       "Belastingdienst huurtoeslag",
+	"housing.rent":                       "Woningcorporatie De Sleutel",
+	"insurance.health":                   "Zorgverzekeraar Gezond",
+	"insurance.vehicle":                  "Autoverzekering Direct",
+	"expense.essential.utilities.energy": "Energie Nederland",
+	"expense.essential.utilities.water":  "Waterbedrijf",
+	"expense.essential.telecom":          "Telecom Mobiel",
+	"expense.essential.municipal":        "Gemeente Voorbeeldstad",
+	"expense.essential.groceries":        "Supermarkt",
+	"expense.lifestyle.streaming":        "Streamingdienst",
+	"expense.lifestyle.restaurants_bars": "Eetcafe De Hoek",
+	"expense.lifestyle.sports":           "Sportschool Fit",
+	"expense.transport.fuel":             "Tankstation",
+	"loan.student":                       "DUO",
+	"tax.vehicle":                        "Belastingdienst motorrijtuigenbelasting",
+	"investment.savings":                 "Spaarrekening",
+	"internal.other":                     "J. Jansen",
+	"other.private_transfer":             "J. Jansen",
+}
+
 // transactions returns the synthetic transactions of the consent's bank
 // booked in [from, to).
 func transactions(bank int, from, to time.Time) []Transaction {
@@ -258,6 +285,7 @@ func transactions(bank int, from, to time.Time) []Transaction {
 				BookDate:                 date.Format("2006-01-02"),
 				Amount:                   m.amount,
 				Currency:                 "EUR",
+				CounterpartDescription:   fakeCounterparts[m.category],
 				CounterpartAccountNumber: m.counterpart,
 				Category:                 &TransactionCategory{E1: &E1Category{Category: m.category, Confidence: 0.97}},
 			})
@@ -291,6 +319,9 @@ func (f *FakeClient) ListCategorizationJobs(_ context.Context, filter JobFilter)
 	return jobs, nil
 }
 
+// CreateCategorizationJob starts a job for a consent. For a user it does what
+// enablenow does: one job per consent of the user, run one after the other,
+// of which only the first is returned.
 func (f *FakeClient) CreateCategorizationJob(_ context.Context, req JobRequest) (*Job, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
@@ -300,18 +331,41 @@ func (f *FakeClient) CreateCategorizationJob(_ context.Context, req JobRequest) 
 		return nil, &ApiError{Method: "POST", Path: "/v2/categorization-jobs", StatusCode: 400, Body: "unknown consent or user"}
 	}
 	f.JobRequests = append(f.JobRequests, req)
-	job := &Job{
-		Id:          newId(),
-		Status:      JobPending,
-		Engine:      req.Engine,
-		Profile:     req.Profile,
-		CountryCode: req.CountryCode,
-		ConsentId:   req.ConsentId,
-		UserId:      req.UserId,
+
+	consentIds := []string{req.ConsentId}
+	if req.ConsentId == "" {
+		consentIds = nil
+		for id, consent := range f.consents {
+			if consent.userId == req.UserId {
+				consentIds = append(consentIds, id)
+			}
+		}
+		// in the order the banks were connected
+		slices.SortFunc(consentIds, func(a, b string) int { return f.consents[a].bank - f.consents[b].bank })
+		if len(consentIds) == 0 {
+			return nil, &ApiError{Method: "POST", Path: "/v2/categorization-jobs", StatusCode: 400, Body: "user has no consents"}
+		}
 	}
-	f.jobs[job.Id] = job
-	f.jobStarted[job.Id] = f.Now()
-	j := *job
+
+	var first *Job
+	for i, consentId := range consentIds {
+		job := &Job{
+			Id:          newId(),
+			Status:      JobPending,
+			Engine:      req.Engine,
+			Profile:     req.Profile,
+			CountryCode: req.CountryCode,
+			ConsentId:   consentId,
+			// a job of a consent belongs to the user of that consent
+			UserId: f.consents[consentId].userId,
+		}
+		f.jobs[job.Id] = job
+		f.jobStarted[job.Id] = f.Now().Add(time.Duration(i) * f.JobDuration)
+		if first == nil {
+			first = job
+		}
+	}
+	j := *first
 	return &j, nil
 }
 
@@ -323,6 +377,17 @@ func (f *FakeClient) GetCategorizationJob(_ context.Context, jobId string) (*Job
 		return nil, &ApiError{Method: "GET", Path: "/v2/categorization-jobs/" + jobId, StatusCode: 404}
 	}
 	return f.progress(job), nil
+}
+
+// FailJobs lets every job of the consent fail.
+func (f *FakeClient) FailJobs(consentId string) {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	for _, job := range f.jobs {
+		if job.ConsentId == consentId {
+			job.Status = JobFailed
+		}
+	}
 }
 
 // progress advances a job's status based on how long ago it was started.

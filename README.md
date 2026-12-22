@@ -96,15 +96,19 @@ sequenceDiagram
         B->>I: POST /api/session/consent (state checked)
         B->>I: POST /api/session/add-bank (another bank) → AppScreen URL
     end
-    B->>I: POST /api/session/finish
+    B->>I: POST /api/session/finish {inspect?}
     loop GET /api/session/status, every 2 s
         I->>E: GET /v2/consents/{id} per bank until transactions are available
         I->>E: POST /v2/categorization-jobs per consent (one bank) or per user (several banks), with internal_ibans
-        I->>E: GET /v2/categorization-jobs/{id} until COMPLETED
+        I->>E: GET /v2/categorization-jobs until the job of every bank is COMPLETED
         I->>E: GET /Transactions, /Accounts per bank
         I->>E: DELETE /Users (user, consents and bank data removed)
     end
     I-->>B: status ready + computed values (review page)
+    opt the user chose to inspect
+        B->>I: GET /api/session/transactions
+        I-->>B: every transaction with its E1 category and how it was counted
+    end
     B->>I: POST /api/session/issue {credentials: [...]}
     I-->>B: signed issuance JWT
     B->>Y: Yivi popup, issuance session
@@ -117,6 +121,28 @@ with it every consent and all bank data (unless `keep_consent` is set), and
 the session with the computed values expires after 30 minutes or when the user
 finishes. A bank that fails or is still not done after the step timeout is
 left out as long as another bank succeeded.
+
+For a request per user enablenow runs one job per consent and returns the id
+of only one of them, so with several banks the issuer lists the jobs of the
+user and waits until every bank has a completed job of its own.
+
+### Inspecting the categorization
+
+On the banks page the user can choose to see how the transactions were
+categorized (`inspect` on `POST /api/session/finish`). The review page then
+links to a list of every transaction of the analysed period, of all connected
+banks together: date, counterpart, bank and account, the E1 category with its
+confidence, and the card it is counted on or the reason it is not counted
+(`foreign_currency`, `own_transfer`, `uncategorized`, `low_confidence`,
+`before_period`, `no_attribute`). The list comes from the same pass over the
+transactions that computes the credentials (`credentials.Analyse`), so the
+two cannot disagree.
+
+This is a choice because it is the only case in which transactions are stored
+by the issuer: they are kept in the session, so until the user finishes or
+cancels and for 30 minutes at most. Without the choice only the computed
+totals are kept. At enablenow the bank data is deleted after the analysis
+either way.
 
 ## Demo verifier
 
@@ -279,7 +305,10 @@ IRMA server requestor config (`local-secrets/irma-server/config.json`):
 | `GET /api/definitions` | credential and attribute definitions with translations |
 | `POST /api/session/start` | new session; returns `{url}` of the AppScreen and sets the session cookie |
 | `POST /api/session/consent` | `{consent_id, state}` from the redirect |
-| `GET /api/session/status` | advances the flow; `{status, error?, credentials?}` with status `awaiting_consent`, `awaiting_transactions`, `categorizing`, `ready` or `failed` |
+| `GET /api/session/status` | advances the flow; `{status, error?, banks?, credentials?, inspect?}` with status `awaiting_consent`, `awaiting_transactions`, `categorizing`, `ready` or `failed` |
+| `POST /api/session/add-bank` | AppScreen URL `{url}` to connect another bank (at most 5) |
+| `POST /api/session/finish` | `{inspect?}`; ends connecting banks and starts the analysis. With `inspect` the classified transactions are kept in the session |
+| `GET /api/session/transactions` | only after `inspect`, once the status is `ready`: `{transactions: [{date, amount, currency, description, counterpart, bank, account, category, confidence, credential?, attribute?, excluded?}]}`, newest first; `error:not-inspectable` (404) otherwise |
 | `POST /api/session/issue` | `{credentials: ["income", ...]}`; returns `{jwt, irma_server_url}` |
 | `DELETE /api/session` | forget the session (and delete an in-progress consent) |
 | `GET /api/verifier/laws` | demo verifier: the laws with the attributes each asks for |

@@ -48,11 +48,24 @@ monthly averages), plus bankaccount. Modeled on go-sms-issuer.
 - Every session creates an enablenow user (`POST /Users`) and passes
   `user_id` to the AppScreen, so all banks the user connects hang off it.
   One bank is categorized per consent (so an auto-started job is reused),
-  several banks with one job per user plus `internal_ibans`. Transactions
+  several banks with one request per user plus `internal_ibans`. Transactions
   and accounts are still fetched per consent.
+- A job created per user is run by enablenow as one job per consent, and the
+  response holds the id of only one of them. `categorizationStatus` therefore
+  lists the user's jobs and waits until every bank has a completed one;
+  waiting for the returned id alone leaves the other banks half categorized.
+  `FakeClient` behaves the same. Checked against the sandbox bank
+  (`ENSANDBOX`; a second consent with `countryCode: be` through
+  `POST /v2/consents` gives other accounts, the same accounts twice revokes
+  the first consent).
 - The enablenow user (with all consents and bank data) is deleted as soon as
   credentials are computed (`flow.cleanup`), unless
   `categorization.keep_consent` is set.
+- Transactions are stored by the issuer only when the user chose to inspect
+  the categorization (`Session.Inspect`, set at `/api/session/finish`): then
+  `credentials.Analyse`'s per-transaction list is kept in the session and
+  served at `/api/session/transactions`. Never store them otherwise, and keep
+  that list and the credential totals coming from the same pass.
 - A failed bank does not fail the session; only when no bank is left.
   Re-connecting the same bank makes enablenow revoke the older consent
   (`INVALIDATED`); that consent becomes `replaced`, not `failed`.

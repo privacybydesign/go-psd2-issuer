@@ -305,6 +305,79 @@ func TestMultiBankIssuanceFlow(t *testing.T) {
 	require.Equal(t, env.session(t).UserId, env.fake.JobRequests[0].UserId)
 }
 
+func TestInspectingTheCategorization(t *testing.T) {
+	env := newTestEnv(t)
+	first, state := env.start(t)
+	env.consent(t, first, state)
+	second, _ := env.addBank(t)
+	env.consent(t, second, state)
+
+	// not available while the banks are still being connected
+	resp, body := env.do(t, http.MethodGet, "/api/session/transactions", nil)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	require.Equal(t, ErrorNotInspectable, string(body))
+
+	resp, body = env.do(t, http.MethodPost, "/api/session/finish", FinishPayload{Inspect: true})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	resp, body = env.do(t, http.MethodGet, "/api/session/transactions", nil)
+	require.Equal(t, http.StatusConflict, resp.StatusCode)
+	require.Equal(t, ErrorNotReady, string(body))
+
+	status := env.status(t)
+	require.Equal(t, StatusReady, status.Status, status.Error)
+	require.True(t, status.Inspect)
+
+	resp, body = env.do(t, http.MethodGet, "/api/session/transactions", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	require.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
+	var response TransactionsResponse
+	require.NoError(t, json.Unmarshal(body, &response))
+
+	// the transactions of both banks, categorized together
+	perBank := map[string]int{}
+	counted := map[string]bool{}
+	excluded := map[string]bool{}
+	for _, tx := range response.Transactions {
+		perBank[tx.Bank]++
+		require.NotEmpty(t, tx.Category)
+		require.NotEmpty(t, tx.Account)
+		if tx.Excluded == "" {
+			counted[tx.Credential+"."+tx.Attribute] = true
+		} else {
+			excluded[tx.Excluded] = true
+		}
+	}
+	require.Equal(t, map[string]int{"fake-bank": 12 * 20, "fake-bank-2": 12 * 3}, perBank)
+	require.True(t, counted["income.salary"])
+	require.True(t, counted["income.other"])
+	// the transfer from the main bank to the second bank is not income
+	require.Equal(t, map[string]bool{credentials.ExcludedOwnTransfer: true, credentials.ExcludedNoAttribute: true}, excluded)
+
+	// the bank data is gone at enablenow all the same
+	require.Len(t, env.fake.DeletedUsers, 1)
+
+	// and here once the session is deleted
+	resp, _ = env.do(t, http.MethodDelete, "/api/session", nil)
+	require.Equal(t, http.StatusNoContent, resp.StatusCode)
+	resp, _ = env.do(t, http.MethodGet, "/api/session/transactions", nil)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+}
+
+func TestTransactionsAreNotKeptUnlessAsked(t *testing.T) {
+	env := newTestEnv(t)
+	consentId, state := env.start(t)
+	env.consent(t, consentId, state)
+	env.finish(t)
+	status := env.status(t)
+	require.Equal(t, StatusReady, status.Status, status.Error)
+	require.False(t, status.Inspect)
+	require.Empty(t, env.session(t).Transactions)
+
+	resp, body := env.do(t, http.MethodGet, "/api/session/transactions", nil)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	require.Equal(t, ErrorNotInspectable, string(body))
+}
+
 func TestOneFailedBankDoesNotFailTheSession(t *testing.T) {
 	env := newTestEnv(t)
 	first, state := env.start(t)

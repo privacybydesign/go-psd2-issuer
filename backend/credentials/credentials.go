@@ -11,6 +11,7 @@ package credentials
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -54,12 +55,67 @@ type Bank struct {
 	Transactions []enablenow.Transaction
 }
 
+// Reasons a transaction is left out of the credentials.
+const (
+	// ExcludedForeignCurrency: the amount is not in euros.
+	ExcludedForeignCurrency = "foreign_currency"
+	// ExcludedOwnTransfer: money moved between the user's own banks.
+	ExcludedOwnTransfer = "own_transfer"
+	// ExcludedUncategorized: the E1 engine gave the transaction no category.
+	ExcludedUncategorized = "uncategorized"
+	// ExcludedLowConfidence: the category is below Options.MinConfidence.
+	ExcludedLowConfidence = "low_confidence"
+	// ExcludedBeforePeriod: booked before the period every bank covers.
+	ExcludedBeforePeriod = "before_period"
+	// ExcludedNoAttribute: the E1 code has no attribute in the definitions
+	// (internal.other, corporate codes).
+	ExcludedNoAttribute = "no_attribute"
+)
+
+// Classified is one transaction as the user can inspect it: how E1
+// categorized it and where it ended up in the credentials.
+type Classified struct {
+	// Date is the booking date, as YYYY-MM-DD.
+	Date        string  `json:"date"`
+	Amount      float64 `json:"amount"`
+	Currency    string  `json:"currency,omitempty"`
+	Description string  `json:"description,omitempty"`
+	Counterpart string  `json:"counterpart,omitempty"`
+	// Bank is the provider key of the bank, Account the IBAN of the account
+	// the transaction is on.
+	Bank    string `json:"bank,omitempty"`
+	Account string `json:"account,omitempty"`
+	// Category is the E1 category code, empty when E1 gave none.
+	Category   string  `json:"category,omitempty"`
+	Confidence float64 `json:"confidence,omitempty"`
+	// Credential and Attribute say which attribute the amount is counted in;
+	// both are empty when Excluded says why it is not counted.
+	Credential string `json:"credential,omitempty"`
+	Attribute  string `json:"attribute,omitempty"`
+	Excluded   string `json:"excluded,omitempty"`
+}
+
+// Analysis is the outcome of analysing the banks of one user.
+type Analysis struct {
+	Credentials []Credential
+	// Transactions lists every transaction in the analysis window, newest
+	// first, with how it was counted.
+	Transactions []Classified
+}
+
 // Compute derives all credentials from the accounts and transactions of one
-// or more banks of the same user. Transactions outside the window, in a
-// foreign currency or without an E1 category are ignored, as are E1 codes that
+// or more banks of the same user, see Analyse.
+func Compute(banks []Bank, opts Options) []Credential {
+	return Analyse(banks, opts).Credentials
+}
+
+// Analyse derives all credentials from the accounts and transactions of one
+// or more banks of the same user, and reports per transaction how it was
+// counted. Transactions outside the window are ignored; those in a foreign
+// currency or without an E1 category are not counted, nor are E1 codes that
 // are not in the definitions (internal.other, corporate codes) and transfers
 // between the user's accounts at different banks.
-func Compute(banks []Bank, opts Options) []Credential {
+func Analyse(banks []Bank, opts Options) Analysis {
 	if opts.Months <= 0 {
 		opts.Months = 12
 	}
@@ -103,7 +159,7 @@ func Compute(banks []Bank, opts Options) []Credential {
 		}
 	}
 
-	return creds
+	return Analysis{Credentials: creds, Transactions: p.transactions}
 }
 
 // period is the part of the analysis window covered by the bank history.
@@ -112,7 +168,23 @@ type period struct {
 	months     int
 	// totals sums the amounts per E1 category code.
 	totals map[string]float64
+	// transactions holds every transaction in the window, newest first.
+	transactions []Classified
 }
+
+// attributeOf maps an E1 category code to the credential and attribute it is
+// summed into.
+var attributeOf = func() map[string][2]string {
+	m := map[string][2]string{}
+	for _, def := range Defs.Credentials {
+		for _, attr := range def.Attributes {
+			if attr.E1 != "" {
+				m[attr.E1] = [2]string{def.Key, attr.Id}
+			}
+		}
+	}
+	return m
+}()
 
 func newPeriod(banks []Bank, opts Options) *period {
 	from, to := Window(opts)
@@ -128,11 +200,11 @@ func newPeriod(banks []Bank, opts Options) *period {
 	}
 
 	type dated struct {
-		date     time.Time
-		amount   float64
-		category string
+		date time.Time
+		bank int
+		tx   enablenow.Transaction
 	}
-	var relevant []dated
+	var inWindow []dated
 	// The period starts where the history of every bank is available, so a
 	// bank that returns less history doesn't drag the averages down.
 	start := from
@@ -146,19 +218,7 @@ func newPeriod(banks []Bank, opts Options) *period {
 			if earliest.IsZero() || date.Before(earliest) {
 				earliest = date
 			}
-			if tx.Currency != "" && !strings.EqualFold(tx.Currency, "EUR") {
-				continue
-			}
-			// money moved between the user's own banks is neither income
-			// nor an expense
-			if other, ok := bankOf[NormalizeIban(tx.CounterpartAccountNumber)]; ok && other != i {
-				continue
-			}
-			code := tx.E1()
-			if code == "" || tx.Category.E1.Confidence < opts.MinConfidence {
-				continue
-			}
-			relevant = append(relevant, dated{date: date, amount: tx.Amount, category: code})
+			inWindow = append(inWindow, dated{date: date, bank: i, tx: tx})
 		}
 		if bankStart := historyStart(earliest, from, to); bankStart.After(start) {
 			start = bankStart
@@ -176,13 +236,59 @@ func newPeriod(banks []Bank, opts Options) *period {
 	if p.months == 0 {
 		p.months = 1
 	}
-	for _, tx := range relevant {
-		if tx.date.Before(start) {
-			continue
+
+	for _, item := range inWindow {
+		tx, bank := item.tx, banks[item.bank]
+		c := Classified{
+			Date:        item.date.Format(time.DateOnly),
+			Amount:      tx.Amount,
+			Currency:    tx.Currency,
+			Description: strings.TrimSpace(tx.Description),
+			Counterpart: strings.TrimSpace(tx.CounterpartDescription),
+			Bank:        bank.ProviderKey,
+			Account:     accountIban(bank, tx),
+			Category:    tx.E1(),
 		}
-		p.totals[tx.category] += tx.amount
+		if c.Category != "" {
+			c.Confidence = tx.Category.E1.Confidence
+		}
+		other, ownAccount := bankOf[NormalizeIban(tx.CounterpartAccountNumber)]
+		attribute, hasAttribute := attributeOf[c.Category]
+		switch {
+		case tx.Currency != "" && !strings.EqualFold(tx.Currency, "EUR"):
+			c.Excluded = ExcludedForeignCurrency
+		case ownAccount && other != item.bank:
+			// money moved between the user's own banks is neither income
+			// nor an expense
+			c.Excluded = ExcludedOwnTransfer
+		case c.Category == "":
+			c.Excluded = ExcludedUncategorized
+		case c.Confidence < opts.MinConfidence:
+			c.Excluded = ExcludedLowConfidence
+		case item.date.Before(start):
+			c.Excluded = ExcludedBeforePeriod
+		case !hasAttribute:
+			c.Excluded = ExcludedNoAttribute
+		default:
+			c.Credential, c.Attribute = attribute[0], attribute[1]
+			p.totals[c.Category] += tx.Amount
+		}
+		p.transactions = append(p.transactions, c)
 	}
+	slices.SortStableFunc(p.transactions, func(a, b Classified) int {
+		return strings.Compare(b.Date, a.Date)
+	})
 	return p
+}
+
+// accountIban returns the IBAN of the account a transaction is on.
+func accountIban(bank Bank, tx enablenow.Transaction) string {
+	for _, account := range bank.Accounts {
+		if account.Id == tx.AccountId && account.Id != "" {
+			return NormalizeIban(account.Iban)
+		}
+	}
+	return NormalizeIban(tx.AccountNumber)
 }
 
 // historyStart is the first full month of a bank history that starts at

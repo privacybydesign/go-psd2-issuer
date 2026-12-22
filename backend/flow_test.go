@@ -162,7 +162,8 @@ func TestFlowCombinesBanks(t *testing.T) {
 	require.Empty(t, req.ConsentId)
 	require.ElementsMatch(t, []string{"NL91ABNA0417164300", "NL20INGB0001234567", "NL02RABO0123456789"}, req.MetaData.InternalIbans)
 
-	session = env.advance(t, 15*time.Second)
+	// one job per bank, one after the other
+	session = env.advance(t, 25*time.Second)
 	require.Equal(t, StatusReady, session.Status, session.Error)
 	require.Equal(t, map[string]string{
 		"NL91ABNA0417164300": "ABNANL2A",
@@ -184,19 +185,63 @@ func TestFlowCombinesBanks(t *testing.T) {
 	require.Equal(t, []string{env.user.Id}, env.fake.DeletedUsers)
 }
 
-func TestFlowReusesUserJob(t *testing.T) {
+// enablenow runs a user job as one job per consent and returns only the
+// first: the session is not ready before the last bank is categorized.
+func TestFlowWaitsForTheJobOfEveryBank(t *testing.T) {
 	env := newFlowEnv(t, "ABNANL2A", "RABONL2U")
-	// an auto-started job of one consent only covers that bank
-	_, err := env.fake.CreateCategorizationJob(t.Context(), enablenow.JobRequest{Engine: "e1", Profile: "retail", ConsentId: env.consentId(0)})
-	require.NoError(t, err)
-	userJob, err := env.fake.CreateCategorizationJob(t.Context(), enablenow.JobRequest{Engine: "e1", Profile: "retail", UserId: env.user.Id})
-	require.NoError(t, err)
-
 	env.fetched(0)
 	env.fetched(1)
 	session := env.advance(t, 3*time.Second)
-	require.Equal(t, userJob.Id, session.JobId)
-	require.Len(t, env.fake.JobRequests, 2)
+	require.Equal(t, StatusCategorizing, session.Status)
+
+	// the returned job, of the first bank, is done after 10 s
+	session = env.advance(t, 12*time.Second)
+	job, err := env.fake.GetCategorizationJob(t.Context(), session.JobId)
+	require.NoError(t, err)
+	require.Equal(t, enablenow.JobCompleted, job.Status)
+	require.Equal(t, env.consentId(0), job.ConsentId)
+	require.Equal(t, StatusCategorizing, session.Status)
+	require.Empty(t, env.fake.DeletedUsers)
+
+	// the job of the second bank after 20 s
+	session = env.advance(t, 10*time.Second)
+	require.Equal(t, StatusReady, session.Status, session.Error)
+}
+
+// Jobs from before the session's own (auto-started per consent) do not know
+// the accounts of the other banks: a new job is started and waited for.
+func TestFlowDoesNotWaitForEarlierJobsOfSeveralBanks(t *testing.T) {
+	env := newFlowEnv(t, "ABNANL2A", "RABONL2U")
+	env.fetched(0)
+	env.fetched(1)
+	var earlier []string
+	for i := range 2 {
+		job, err := env.fake.CreateCategorizationJob(t.Context(), enablenow.JobRequest{Engine: "e1", Profile: "retail", ConsentId: env.consentId(i)})
+		require.NoError(t, err)
+		earlier = append(earlier, job.Id)
+	}
+	// the earlier jobs are long done
+	session := env.advance(t, time.Minute)
+	require.Equal(t, StatusCategorizing, session.Status)
+	require.ElementsMatch(t, earlier, session.PriorJobIds)
+	require.NotContains(t, earlier, session.JobId)
+	require.Len(t, env.fake.JobRequests, 3)
+	require.Equal(t, env.user.Id, env.fake.JobRequests[2].UserId)
+
+	require.Equal(t, StatusCategorizing, env.advance(t, 12*time.Second).Status)
+	require.Equal(t, StatusReady, env.advance(t, 10*time.Second).Status)
+}
+
+func TestFlowFailsWhenTheJobOfOneBankFails(t *testing.T) {
+	env := newFlowEnv(t, "ABNANL2A", "RABONL2U")
+	env.fetched(0)
+	env.fetched(1)
+	require.Equal(t, StatusCategorizing, env.advance(t, 3*time.Second).Status)
+	env.fake.FailJobs(env.consentId(1))
+
+	session := env.advance(t, 25*time.Second)
+	require.Equal(t, StatusFailed, session.Status)
+	require.Equal(t, ErrorCategorization, session.Error)
 }
 
 func TestFlowWaitsForAllBanks(t *testing.T) {

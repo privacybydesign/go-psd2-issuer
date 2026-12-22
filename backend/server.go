@@ -42,6 +42,7 @@ const ErrorBadRequest = "error:bad-request"
 const ErrorSessionNotFound = "error:session-not-found"
 const ErrorInvalidState = "error:invalid-state"
 const ErrorNotReady = "error:not-ready"
+const ErrorNotInspectable = "error:not-inspectable"
 const ErrorTooManyBanks = "error:too-many-banks"
 const ErrorNoConsent = "error:no-consent"
 
@@ -156,6 +157,9 @@ func NewServer(state *ServerState, config ServerConfig) (*Server, error) {
 	}).Methods(http.MethodPost)
 	router.HandleFunc("/api/session/status", func(w http.ResponseWriter, r *http.Request) {
 		handleStatus(state, w, r)
+	}).Methods(http.MethodGet)
+	router.HandleFunc("/api/session/transactions", func(w http.ResponseWriter, r *http.Request) {
+		handleTransactions(state, w, r)
 	}).Methods(http.MethodGet)
 	router.HandleFunc("/api/session/issue", func(w http.ResponseWriter, r *http.Request) {
 		handleIssue(state, w, r)
@@ -283,11 +287,22 @@ func handleAddBank(state *ServerState, w http.ResponseWriter, r *http.Request) {
 	writeJson(w, http.StatusOK, StartResponse{Url: consentURL(state, session)})
 }
 
+type FinishPayload struct {
+	// Inspect asks to keep the classified transactions with the session, so
+	// the user can see how each of them was counted.
+	Inspect bool `json:"inspect,omitempty"`
+}
+
 // handleFinish ends connecting banks and starts fetching the transactions.
 func handleFinish(state *ServerState, w http.ResponseWriter, r *http.Request) {
 	endpoint := r.URL.Path
 	ip := getIpAddressForRequest(r, state.trustedProxies)
 	logReceivedRequest(r, ip)
+
+	var body FinishPayload
+	if !readJson(w, r, &body) {
+		return
+	}
 
 	session, ok := sessionFromRequest(state, w, r)
 	if !ok {
@@ -303,12 +318,13 @@ func handleFinish(state *ServerState, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	session.Inspect = body.Inspect
 	session.setStatus(StatusAwaitingTransactions, time.Now())
 	if err := state.sessionStorage.Put(session); err != nil {
 		respondWithErr(w, http.StatusInternalServerError, ErrorInternal, "failed to store session", err, "endpoint", endpoint)
 		return
 	}
-	slog.Info("done connecting banks", "banks", len(session.Consents))
+	slog.Info("done connecting banks", "banks", len(session.Consents), "inspect", session.Inspect)
 	writeJson(w, http.StatusOK, statusResponse(session))
 }
 
@@ -379,6 +395,9 @@ type StatusResponse struct {
 	// Credentials holds the computed values once the status is ready, so
 	// the user can review them before adding them to Yivi.
 	Credentials []credentials.Credential `json:"credentials,omitempty"`
+	// Inspect is set when the user chose to inspect the transactions; once
+	// the status is ready they are at GET /api/session/transactions.
+	Inspect bool `json:"inspect,omitempty"`
 }
 
 // BankStatus is a connected bank as shown to the user.
@@ -390,7 +409,7 @@ type BankStatus struct {
 }
 
 func statusResponse(s *Session) StatusResponse {
-	response := StatusResponse{Status: s.Status, Error: s.Error, Credentials: s.Credentials}
+	response := StatusResponse{Status: s.Status, Error: s.Error, Credentials: s.Credentials, Inspect: s.Inspect}
 	for _, c := range s.Consents {
 		// a bank that was connected again is shown once
 		if c.Status == ConsentReplaced {
@@ -421,6 +440,36 @@ func handleStatus(state *ServerState, w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJson(w, http.StatusOK, statusResponse(session))
+}
+
+type TransactionsResponse struct {
+	// Transactions lists every transaction of the analysed period, newest
+	// first, with its E1 category and how it was counted.
+	Transactions []credentials.Classified `json:"transactions"`
+}
+
+// handleTransactions returns the classified transactions of a session whose
+// user chose to inspect them.
+func handleTransactions(state *ServerState, w http.ResponseWriter, r *http.Request) {
+	endpoint := r.URL.Path
+	session, ok := sessionFromRequest(state, w, r)
+	if !ok {
+		return
+	}
+	if !session.Inspect {
+		respondWithErr(w, http.StatusNotFound, ErrorNotInspectable, "transactions were not kept for this session", nil, "endpoint", endpoint)
+		return
+	}
+	if session.Status != StatusReady {
+		respondWithErr(w, http.StatusConflict, ErrorNotReady, "session is not ready", nil, "endpoint", endpoint, "status", session.Status)
+		return
+	}
+	transactions := session.Transactions
+	if transactions == nil {
+		transactions = []credentials.Classified{}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJson(w, http.StatusOK, TransactionsResponse{Transactions: transactions})
 }
 
 type IssuePayload struct {

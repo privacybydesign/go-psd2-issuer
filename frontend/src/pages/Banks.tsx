@@ -12,6 +12,7 @@ export default function BanksPage() {
   const location = useLocation();
   const { t, i18n } = useTranslation();
   const [banks, setBanks] = useState<BankStatus[] | undefined>();
+  const [inspect, setInspect] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | undefined>();
   // set by the callback page when the last bank was not connected
@@ -52,7 +53,7 @@ export default function BanksPage() {
 
   const continueToAnalysis = () =>
     run(async () => {
-      await finishConnecting();
+      await finishConnecting(inspect);
       navigate(`/${i18n.language}/progress`, { replace: true });
     });
 
@@ -88,6 +89,13 @@ export default function BanksPage() {
       ) : (
         banks && <p className="privacy-note">{t('banks_max', { max: MAX_BANKS })}</p>
       )}
+      <label className="inspect-choice">
+        <input type="checkbox" checked={inspect} onChange={(e) => setInspect(e.target.checked)} disabled={busy} />
+        <span>
+          {t('banks_inspect')}
+          <span className="privacy-note">{t('banks_inspect_note')}</span>
+        </span>
+      </label>
     </Page>
   );
 }

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { ApiError, getStatus, issue } from '../api';
 import { Alert, AttributeTable, CredentialTitle, FailedBanksAlert, isEmpty, Page, useDefinitions } from '../components';
@@ -13,6 +13,7 @@ export default function ReviewPage() {
     (location.state as StatusResponse | null)?.credentials,
   );
   const [banks, setBanks] = useState<BankStatus[] | undefined>((location.state as StatusResponse | null)?.banks);
+  const [inspect, setInspect] = useState((location.state as StatusResponse | null)?.inspect ?? false);
   const { definitions, error: definitionsError } = useDefinitions();
   // undefined until the defaults are known: every card with a non-zero amount
   const [chosenKeys, setSelected] = useState<Set<CredentialKey> | undefined>();
@@ -28,6 +29,7 @@ export default function ReviewPage() {
         if (response.status === 'ready' && response.credentials) {
           setCredentials(response.credentials);
           setBanks(response.banks);
+          setInspect(response.inspect ?? false);
         } else {
           navigate(`/${i18n.language}/progress`, { replace: true });
         }
@@ -114,6 +116,11 @@ export default function ReviewPage() {
         {definitionsError !== undefined && <Alert kind="danger">{t('definitions_error')}</Alert>}
         <FailedBanksAlert banks={banks} />
         <p>{t('review_explanation')}</p>
+        {inspect && (
+          <p>
+            <Link to={`/${i18n.language}/inspect`} id="inspect-link">{t('review_inspect')}</Link>
+          </p>
+        )}
         <ul className="credential-list">
           {definitions && groups.map(({ key, definition, credentials }) => (
             <li key={key} className={`credential-card ${selected.has(key) ? '' : 'unselected'}`}>

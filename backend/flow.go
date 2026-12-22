@@ -7,6 +7,7 @@ import (
 	"psd2-issuer/credentials"
 	"psd2-issuer/enablenow"
 	"psd2-issuer/logging"
+	"slices"
 	"sync"
 	"time"
 )
@@ -140,11 +141,11 @@ func (f *Flow) step(ctx context.Context, session *Session) error {
 	}
 
 	if session.Status == StatusCategorizing {
-		job, err := f.client.GetCategorizationJob(ctx, session.JobId)
+		status, err := f.categorizationStatus(ctx, session)
 		if err != nil {
 			return err
 		}
-		switch job.Status {
+		switch status {
 		case enablenow.JobCompleted:
 			return f.computeCredentials(ctx, session)
 		case enablenow.JobFailed:
@@ -154,6 +155,62 @@ func (f *Flow) step(ctx context.Context, session *Session) error {
 		}
 	}
 	return nil
+}
+
+// categorizationStatus reports whether the transactions of every ready bank
+// are categorized: JobCompleted, JobFailed or JobInProgress.
+//
+// For a job created per user enablenow runs one job per consent and returns
+// the id of only one of them, so waiting for that job alone would read the
+// other banks' transactions while they are still being categorized. Every
+// bank therefore needs a completed job of its own.
+func (f *Flow) categorizationStatus(ctx context.Context, session *Session) (string, error) {
+	ready := session.consentsWithStatus(ConsentReady)
+	if len(ready) < 2 {
+		job, err := f.client.GetCategorizationJob(ctx, session.JobId)
+		if err != nil {
+			return "", err
+		}
+		return job.Status, nil
+	}
+
+	jobs, err := f.client.ListCategorizationJobs(ctx, enablenow.JobFilter{ExternalUserId: session.ExternalUserId})
+	if err != nil {
+		return "", err
+	}
+	status := enablenow.JobCompleted
+	for _, c := range ready {
+		completed, failed, running := false, false, false
+		for _, job := range jobs {
+			// jobs from before ours lack the other banks as internal accounts
+			if slices.Contains(session.PriorJobIds, job.Id) || job.Engine != f.config.Engine || job.Profile != f.config.Profile {
+				continue
+			}
+			// a job without a consent covers every bank of the user
+			if job.ConsentId != "" && job.ConsentId != c.Id {
+				continue
+			}
+			switch job.Status {
+			case enablenow.JobCompleted:
+				completed = true
+			case enablenow.JobFailed:
+				failed = true
+			default:
+				running = true
+			}
+		}
+		switch {
+		case running:
+			status = enablenow.JobInProgress
+		case completed:
+		case failed:
+			return enablenow.JobFailed, nil
+		default:
+			// the job of this bank is not listed yet
+			status = enablenow.JobInProgress
+		}
+	}
+	return status, nil
 }
 
 // checkConsents updates the status of every pending consent. A failed bank
@@ -197,9 +254,9 @@ func (f *Flow) checkConsents(ctx context.Context, session *Session) error {
 	return nil
 }
 
-// startCategorization starts one categorization job over all banks that are
-// ready: per consent when there is one, so a job auto-started by enablenow
-// can be reused, and per user otherwise.
+// startCategorization starts the categorization of all banks that are ready:
+// per consent when there is one, so a job auto-started by enablenow can be
+// reused, and per user otherwise, with the accounts of all banks as internal.
 func (f *Flow) startCategorization(ctx context.Context, session *Session) error {
 	ready := session.consentsWithStatus(ConsentReady)
 
@@ -222,28 +279,31 @@ func (f *Flow) startCategorization(ctx context.Context, session *Session) error 
 		CountryCode: f.config.CountryCode,
 		MetaData:    &enablenow.JobMetaData{InternalIbans: internalIbans},
 	}
-	var filter enablenow.JobFilter
+
 	if len(ready) == 1 {
 		req.ConsentId = ready[0].Id
-		filter.ConsentId = ready[0].Id
+		jobs, err := f.client.ListCategorizationJobs(ctx, enablenow.JobFilter{ConsentId: ready[0].Id})
+		if err != nil {
+			return err
+		}
+		for _, job := range jobs {
+			if job.Engine == f.config.Engine && job.Profile == f.config.Profile && job.Status != enablenow.JobFailed {
+				slog.Info("reusing categorization job", "job", job.Id, "job_status", job.Status)
+				session.JobId = job.Id
+				return nil
+			}
+		}
 	} else {
 		req.UserId = session.UserId
-		filter.ExternalUserId = session.ExternalUserId
-	}
-
-	jobs, err := f.client.ListCategorizationJobs(ctx, filter)
-	if err != nil {
-		return err
-	}
-	for _, job := range jobs {
-		// a job of a single consent does not cover the other banks
-		if req.UserId != "" && job.ConsentId != "" {
-			continue
+		// Jobs that exist already (auto-started per consent) do not know the
+		// accounts of the other banks, so they are not waited for.
+		jobs, err := f.client.ListCategorizationJobs(ctx, enablenow.JobFilter{ExternalUserId: session.ExternalUserId})
+		if err != nil {
+			return err
 		}
-		if job.Engine == f.config.Engine && job.Profile == f.config.Profile && job.Status != enablenow.JobFailed {
-			slog.Info("reusing categorization job", "job", job.Id, "job_status", job.Status)
-			session.JobId = job.Id
-			return nil
+		session.PriorJobIds = nil
+		for _, job := range jobs {
+			session.PriorJobIds = append(session.PriorJobIds, job.Id)
 		}
 	}
 
@@ -276,9 +336,9 @@ func (f *Flow) computeCredentials(ctx context.Context, session *Session) error {
 		if err != nil {
 			return err
 		}
-		if len(transactions) > 0 && !anyCategorized(transactions) {
-			// the job may not have covered this bank
-			slog.Warn("transactions of a bank were not categorized", "provider", c.ProviderKey, "transactions", len(transactions), "job", session.JobId)
+		if uncategorized := countUncategorized(transactions); uncategorized > 0 {
+			// some are normal; (nearly) all means the job missed this bank
+			slog.Warn("transactions of a bank were not categorized", "provider", c.ProviderKey, "uncategorized", uncategorized, "transactions", len(transactions), "job", session.JobId)
 		}
 		total += len(transactions)
 		banks = append(banks, credentials.Bank{ProviderKey: c.ProviderKey, Accounts: accounts, Transactions: transactions})
@@ -290,20 +350,26 @@ func (f *Flow) computeCredentials(ctx context.Context, session *Session) error {
 		return nil
 	}
 
-	session.Credentials = credentials.Compute(banks, opts)
+	analysis := credentials.Analyse(banks, opts)
+	session.Credentials = analysis.Credentials
+	if session.Inspect {
+		// kept with the session only, because the user asked to see them
+		session.Transactions = analysis.Transactions
+	}
 	session.setStatus(StatusReady, f.now())
 	slog.Info("computed credentials", "banks", len(banks), "transactions", total)
 	f.cleanup(ctx, session)
 	return nil
 }
 
-func anyCategorized(transactions []enablenow.Transaction) bool {
+func countUncategorized(transactions []enablenow.Transaction) int {
+	n := 0
 	for _, tx := range transactions {
-		if tx.E1() != "" {
-			return true
+		if tx.E1() == "" {
+			n++
 		}
 	}
-	return false
+	return n
 }
 
 // cleanup deletes the enablenow user, and with it every consent and all bank

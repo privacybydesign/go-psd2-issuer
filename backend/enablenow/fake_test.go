@@ -53,16 +53,19 @@ func TestFakeUserWithSeveralBanks(t *testing.T) {
 		require.Equal(t, a2[0].Id, tx.AccountId)
 	}
 
-	// a user job is found by the external user id, a consent job by consent
+	// a user job is one job per consent, of which the first is returned;
+	// all are found by the external user id, each by its consent
 	job, err := fake.CreateCategorizationJob(ctx, JobRequest{Engine: "e1", Profile: "retail", UserId: user.Id})
 	require.NoError(t, err)
+	require.Equal(t, first, job.ConsentId)
 	jobs, err := fake.ListCategorizationJobs(ctx, JobFilter{ExternalUserId: "ext-1"})
+	require.NoError(t, err)
+	require.Len(t, jobs, 2)
+	require.ElementsMatch(t, []string{first, second}, []string{jobs[0].ConsentId, jobs[1].ConsentId})
+	jobs, err = fake.ListCategorizationJobs(ctx, JobFilter{ConsentId: first})
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	require.Equal(t, job.Id, jobs[0].Id)
-	jobs, err = fake.ListCategorizationJobs(ctx, JobFilter{ConsentId: first})
-	require.NoError(t, err)
-	require.Empty(t, jobs)
 	require.Equal(t, []JobRequest{{Engine: "e1", Profile: "retail", UserId: user.Id}}, fake.JobRequests)
 
 	require.NoError(t, fake.DeleteUser(ctx, user.Id))

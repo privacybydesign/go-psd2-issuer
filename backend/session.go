@@ -57,7 +57,7 @@ type SessionConsent struct {
 }
 
 // SessionTTL bounds how long a session, including the computed credential
-// values, is kept.
+// values and the transactions a user chose to inspect, is kept.
 const SessionTTL = 30 * time.Minute
 
 var ErrSessionNotFound = errors.New("session not found")
@@ -71,12 +71,20 @@ type Session struct {
 	Error  string `json:"error,omitempty"`
 	// UserId is the enablenow user all consents of the session are linked
 	// to, so the banks can be categorized together.
-	UserId         string                   `json:"user_id,omitempty"`
-	ExternalUserId string                   `json:"external_user_id,omitempty"`
-	Consents       []SessionConsent         `json:"consents,omitempty"`
-	JobId          string                   `json:"job_id,omitempty"`
-	Credentials    []credentials.Credential `json:"credentials,omitempty"`
-	CreatedAt      time.Time                `json:"created_at"`
+	UserId         string           `json:"user_id,omitempty"`
+	ExternalUserId string           `json:"external_user_id,omitempty"`
+	Consents       []SessionConsent `json:"consents,omitempty"`
+	JobId          string           `json:"job_id,omitempty"`
+	// PriorJobIds are the jobs the user had before the session started
+	// categorizing several banks; they are not waited for.
+	PriorJobIds []string                 `json:"prior_job_ids,omitempty"`
+	Credentials []credentials.Credential `json:"credentials,omitempty"`
+	// Inspect is set when the user chose to see how the transactions were
+	// classified. Only then Transactions is kept, for as long as the session
+	// lives; without it no transaction is ever stored here.
+	Inspect      bool                     `json:"inspect,omitempty"`
+	Transactions []credentials.Classified `json:"transactions,omitempty"`
+	CreatedAt    time.Time                `json:"created_at"`
 	// StepStartedAt is when the current status was entered, used to time
 	// out flows that never complete.
 	StepStartedAt time.Time `json:"step_started_at"`
