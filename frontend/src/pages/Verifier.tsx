@@ -1,5 +1,6 @@
 import React, { ReactNode, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { ApiError, getVerifierLaws, startVerification, verificationResult } from '../api';
 import { Alert, translate, useDefinitions } from '../components';
 import { Criterion, CriterionStatus, Definitions, Evaluation, Household, IncomeItem, RuleResult, RuleStep, VerifierLaw, VerifierResult } from '../types';
@@ -106,7 +107,7 @@ function stepValue(step: RuleStep, euro: (cents: number) => string) {
 
 const STATUS_ICON: Record<CriterionStatus, string> = { met: '✓', not_met: '✕', partial: '±', counted: '✓', not_checked: '?' };
 
-function householdText(household: Household, t: (key: string, options?: Record<string, unknown>) => string) {
+function householdText(household: Household, t: TFunction) {
   const partner = !household.partner
     ? t('verifier_household_single')
     : t(household.partner_pension_age ? 'verifier_household_partner_pension' : 'verifier_household_partner');
@@ -150,7 +151,7 @@ const TONE: Record<RuleResult['outcome'], string> = {
 };
 
 // keyFigure is the amount that matters most for the outcome, if any.
-function keyFigure(rule: RuleResult, euro: (cents: number) => string, t: (key: string, options?: Record<string, unknown>) => string) {
+function keyFigure(rule: RuleResult, euro: (cents: number) => string, t: TFunction) {
   const amount = (key: string) => rule.steps?.find((s) => s.key === key)?.amount;
   const supplement = amount('supplement');
   if (rule.outcome === 'indication' && supplement !== undefined) return t('verifier_key_supplement', { amount: euro(supplement) });
