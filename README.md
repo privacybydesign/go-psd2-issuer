@@ -6,7 +6,7 @@ transactions. The user connects a bank account through
 service), enablenow categorizes the transactions with its
 [E1 engine](https://docs.enablenow.nl/categorization/engines/e1-engine/categories),
 and the issuer turns the categories into a set of small credentials. The user
-reviews the values and chooses which ones to add to the Yivi app.
+reviews the values, which are then all added to the Yivi app.
 
 Built on the same layout as [go-sms-issuer](https://github.com/privacybydesign/go-sms-issuer):
 a Go backend (`backend/`) serving a React frontend (`frontend/`), signing
@@ -96,15 +96,19 @@ sequenceDiagram
         B->>I: POST /api/session/consent (state checked)
         B->>I: POST /api/session/add-bank (another bank) → AppScreen URL
     end
-    B->>I: POST /api/session/finish
+    B->>I: POST /api/session/finish {inspect?}
     loop GET /api/session/status, every 2 s
         I->>E: GET /v2/consents/{id} per bank until transactions are available
         I->>E: POST /v2/categorization-jobs per consent (one bank) or per user (several banks), with internal_ibans
-        I->>E: GET /v2/categorization-jobs/{id} until COMPLETED
+        I->>E: GET /v2/categorization-jobs until the job of every bank is COMPLETED
         I->>E: GET /Transactions, /Accounts per bank
         I->>E: DELETE /Users (user, consents and bank data removed)
     end
     I-->>B: status ready + computed values (review page)
+    opt the user chose to inspect
+        B->>I: GET /api/session/transactions
+        I-->>B: every transaction with its E1 category and how it was counted
+    end
     B->>I: POST /api/session/issue {credentials: [...]}
     I-->>B: signed issuance JWT
     B->>Y: Yivi popup, issuance session
@@ -117,6 +121,98 @@ with it every consent and all bank data (unless `keep_consent` is set), and
 the session with the computed values expires after 30 minutes or when the user
 finishes. A bank that fails or is still not done after the step timeout is
 left out as long as another bank succeeded.
+
+For a request per user enablenow runs one job per consent and returns the id
+of only one of them, so with several banks the issuer lists the jobs of the
+user and waits until every bank has a completed job of its own.
+
+### Withdrawing consent and abandoned sessions
+
+A bank connection never outlives its session:
+
+- On the banks page the user can remove a single bank
+  (`POST /api/session/remove-bank`): its consent is deleted at enablenow,
+  with the bank data. Cancel (`DELETE /api/session`) deletes the enablenow
+  user and so all consents at once.
+- A user who comes back to the home page with an unfinished session in the
+  same browser is told so, and can continue or remove the bank connections.
+- A session that is simply abandoned (the tab is closed, the user never
+  returns from the bank) expires after 30 minutes. Every enablenow user is
+  therefore tracked from the moment it is created (a Redis sorted set,
+  `<namespace>:users-to-delete`), and a sweep that runs every minute deletes
+  the users whose session has expired, a minute after the expiry. Deleting
+  the user in the flow untracks it; a failed delete stays tracked and is
+  tried again. With `keep_consent` nothing is tracked or swept.
+
+To check what enablenow still holds for the client, list its consents:
+
+```bash
+cd backend && go run ./cmd/enablenow-check --config ../local-secrets/psd2-issuer/config.json --list
+```
+
+Consents that can still give access to bank data are marked with `*`.
+Consents that were never completed (`TIMEDOUT`) stay listed at enablenow but
+hold no data.
+
+### Inspecting the categorization
+
+On the banks page the user can choose to see how the transactions were
+categorized (`inspect` on `POST /api/session/finish`). The review page then
+links to a list of every transaction of the analysed period, of all connected
+banks together: date, counterpart, bank and account, the E1 category with its
+confidence, and the card it is counted on or the reason it is not counted
+(`foreign_currency`, `own_transfer`, `uncategorized`, `low_confidence`,
+`before_period`, `no_attribute`). The list comes from the same pass over the
+transactions that computes the credentials (`credentials.Analyse`), so the
+two cannot disagree.
+
+This is a choice because it is the only case in which transactions are stored
+by the issuer: they are kept in the session, so until the user finishes or
+cancels and for 30 minutes at most. Without the choice only the computed
+totals are kept. At enablenow the bank data is deleted after the analysis
+either way.
+
+The result is one screen with two tabs, the cards (`/review`) and the
+transactions (`/inspect`, only when the user chose to inspect). Every bank
+account is a card of its own.
+
+Navigation goes both ways. On the cards tab every amount and every card
+links to the transactions behind it (`/inspect?card=<key>&attribute=<id>`);
+on the transactions tab the cards are the filter (a dropdown, with a second
+one for the bank account when there are several), the selected card shows
+its amounts per category, and every transaction shows the icon of its card
+and a button to the category it counts on. The card icons in
+`frontend/public/images/cards/` are the `logo.png` files of the credentials
+in the pbdf-staging scheme; copy them again when a logo changes there.
+
+## Security
+
+- **Session cookie.** The session id is 130 random bits in a cookie that is
+  `HttpOnly`, `SameSite=Strict` and, over HTTPS, `Secure` with the `__Host-`
+  prefix (the browser then only accepts it from this exact host). The page
+  enablenow redirects back to is loaded without the cookie; the API calls
+  that page makes are same-site and carry it. A session lives 30 minutes.
+- **State.** The consent id that comes back from the AppScreen is only
+  accepted with the session's `state`, compared in constant time.
+- **Sessions at rest.** The storage never holds a session id. A session is
+  stored under a hash of its id and encrypted (AES-256-GCM) with a key
+  derived from the id, so the cookie is the only way to read it: a dump or
+  backup of Redis shows neither bank data nor anything a session can be taken
+  over with. Only the enablenow user ids to clean up are stored readable.
+- **Requests from other sites.** State-changing requests are refused unless
+  the browser says they come from our own pages (`Sec-Fetch-Site`, `Origin`),
+  on top of `SameSite`.
+- **Headers.** A Content-Security-Policy that allows only our own script,
+  styles and fonts, images over HTTPS (the bank logos) and connections to
+  this backend and the configured Yivi server(s); no framing; no referrer
+  (the callback URL carries the state and consent id); `nosniff`; HSTS over
+  HTTPS; `Cache-Control: no-store` on everything under `/api` except the
+  definitions.
+- **Limits.** Starting a session is rate-limited per IP, request bodies and
+  headers are capped, and slow requests time out.
+
+A session is bound to its cookie and nothing else: whoever has the cookie
+within those 30 minutes has the session. Deploy behind HTTPS only.
 
 ## Demo verifier
 
@@ -205,7 +301,8 @@ See [`config.example.json`](config.example.json).
 
 - `public_url`: externally reachable base URL. The AppScreen redirects back to
   `<public_url>/callback`; register that URL as redirect URI in the enablenow
-  Management Portal. Session cookies are `Secure` when it starts with `https://`.
+  Management Portal. It must be `https://`; plain `http://` is only accepted
+  for localhost. See [Security](#security).
 - `credential_prefix` builds the credential ids (`<prefix>.income`, ...);
   `credentials` can override single ids, e.g.
   `{"income": "pbdf.pbdf.income"}`.
@@ -279,7 +376,11 @@ IRMA server requestor config (`local-secrets/irma-server/config.json`):
 | `GET /api/definitions` | credential and attribute definitions with translations |
 | `POST /api/session/start` | new session; returns `{url}` of the AppScreen and sets the session cookie |
 | `POST /api/session/consent` | `{consent_id, state}` from the redirect |
-| `GET /api/session/status` | advances the flow; `{status, error?, credentials?}` with status `awaiting_consent`, `awaiting_transactions`, `categorizing`, `ready` or `failed` |
+| `GET /api/session/status` | advances the flow; `{status, error?, banks?: [{id, provider, name?, logo_url?, status}], credentials?, inspect?}` with status `awaiting_consent`, `awaiting_transactions`, `categorizing`, `ready` or `failed` |
+| `POST /api/session/add-bank` | AppScreen URL `{url}` to connect another bank (at most 5) |
+| `POST /api/session/remove-bank` | `{bank}` (the `id` of a bank in the status); deletes that consent at enablenow and returns the status |
+| `POST /api/session/finish` | `{inspect?}`; ends connecting banks and starts the analysis. With `inspect` the classified transactions are kept in the session |
+| `GET /api/session/transactions` | only after `inspect`, once the status is `ready`: `{transactions: [{date, amount, currency, description, counterpart, bank, account, category, confidence, credential?, attribute?, excluded?}], banks}`, newest first; `error:not-inspectable` (404) otherwise |
 | `POST /api/session/issue` | `{credentials: ["income", ...]}`; returns `{jwt, irma_server_url}` |
 | `DELETE /api/session` | forget the session (and delete an in-progress consent) |
 | `GET /api/verifier/laws` | demo verifier: the laws with the attributes each asks for |

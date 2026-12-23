@@ -3,6 +3,11 @@
 // debugging aid: it never deletes the consent.
 //
 //	go run ./cmd/enablenow-check --config ../local-secrets/psd2-issuer/config.json --consent <id>
+//
+// With --list it lists every consent enablenow holds for the client instead,
+// to check that none are left behind:
+//
+//	go run ./cmd/enablenow-check --config ../local-secrets/psd2-issuer/config.json --list
 package main
 
 import (
@@ -10,6 +15,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"psd2-issuer/credentials"
 	"psd2-issuer/enablenow"
@@ -27,7 +33,15 @@ type config struct {
 func main() {
 	configPath := flag.String("config", "", "issuer config.json")
 	consentId := flag.String("consent", "", "consent id")
+	list := flag.Bool("list", false, "list all consents of the client")
 	flag.Parse()
+	if *list {
+		if err := listConsents(*configPath, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(*configPath, *consentId); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
@@ -118,5 +132,42 @@ func run(configPath, consentId string) error {
 		out, _ := json.Marshal(c.Attributes)
 		fmt.Printf("%s: %s\n", c.Key, out)
 	}
+	return nil
+}
+
+// listConsents prints every consent of the client. Consents that can still
+// give access to bank data are marked; the others (never completed, revoked
+// or failed) hold nothing.
+func listConsents(configPath string, out io.Writer) error {
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		return err
+	}
+	var cfg config
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return err
+	}
+	client, err := enablenow.NewHttpClient(cfg.EnablenowConfig)
+	if err != nil {
+		return err
+	}
+	consents, err := client.ListConsents(context.Background())
+	if err != nil {
+		return fmt.Errorf("list consents: %w", err)
+	}
+	active := 0
+	for _, c := range consents {
+		mark := " "
+		if !c.IsFailed() && c.Status != enablenow.ConsentInitialized {
+			mark = "*"
+			active++
+		}
+		requested := "-"
+		if c.DateRequested != nil {
+			requested = c.DateRequested.Format("2006-01-02 15:04")
+		}
+		_, _ = fmt.Fprintf(out, "%s %s  %-14s %-10s requested %s\n", mark, c.Id, c.Status, c.ProviderKey, requested)
+	}
+	_, _ = fmt.Fprintf(out, "%d consents, %d that can still give access to bank data (*)\n", len(consents), active)
 	return nil
 }

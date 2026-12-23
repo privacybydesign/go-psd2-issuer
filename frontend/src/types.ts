@@ -20,8 +20,13 @@ export type SessionStatus =
 export const MAX_BANKS = 5;
 
 export interface BankStatus {
+  // identifies the bank within the session, for removing it
+  id: number;
   // enablenow provider key, e.g. RABONL2U
   provider: string;
+  // how enablenow presents the bank; absent when the list is unavailable
+  name?: string;
+  logo_url?: string;
   status: 'pending' | 'ready' | 'failed';
 }
 
@@ -31,6 +36,38 @@ export interface StatusResponse {
   // the connected banks, in the order they were connected
   banks?: BankStatus[];
   credentials?: Credential[];
+  // the user chose to inspect how the transactions were classified
+  inspect?: boolean;
+}
+
+// Why a transaction is not counted in any card; matches the Excluded*
+// constants in backend/credentials.
+export type ExcludedReason =
+  | 'foreign_currency'
+  | 'own_transfer'
+  | 'uncategorized'
+  | 'low_confidence'
+  | 'before_period'
+  | 'no_attribute';
+
+// One transaction with its E1 category and where it was counted.
+export interface ClassifiedTransaction {
+  // booking date, YYYY-MM-DD
+  date: string;
+  amount: number;
+  currency?: string;
+  description?: string;
+  counterpart?: string;
+  // enablenow provider key and the IBAN of the user's account
+  bank?: string;
+  account?: string;
+  // E1 category code
+  category?: string;
+  confidence?: number;
+  // the card and attribute the amount is counted in, or why it is not
+  credential?: CredentialKey;
+  attribute?: string;
+  excluded?: ExcludedReason;
 }
 
 export interface IssueResponse {

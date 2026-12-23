@@ -162,3 +162,11 @@ type User struct {
 	Id             string `json:"id"`
 	ExternalUserId string `json:"externalUserId"`
 }
+
+// Provider is a bank (or other account provider) enablenow can connect to.
+type Provider struct {
+	ProviderKey string `json:"providerKey"`
+	Name        string `json:"name"`
+	CountryCode string `json:"countryCode"`
+	LogoUrl     string `json:"logoUrl"`
+}

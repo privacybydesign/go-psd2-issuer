@@ -361,3 +361,91 @@ func TestNormalizeIban(t *testing.T) {
 	require.Equal(t, "NL91ABNA0417164300", NormalizeIban(" nl91 abna 0417 1643 00 "))
 	require.Equal(t, "", NormalizeIban(""))
 }
+
+func TestAnalyseClassifiesEveryTransaction(t *testing.T) {
+	salary := tx("2026-03-25", 3000, "income.salary")
+	salary.AccountId = "r1"
+	salary.CounterpartDescription = " Werkgever B.V. "
+	toOwnBank := transfer("2026-03-26", -500, "other.private_transfer", "NL91ABNA0417164300")
+	foreign := tx("2026-03-27", -80, "expense.lifestyle.travel")
+	foreign.Currency = "USD"
+	uncategorized := tx("2026-03-28", -10, "")
+	uncategorized.Category = nil
+	unsure := tx("2026-03-29", -20, "expense.essential.groceries")
+	unsure.Category.E1.Confidence = 0.2
+	internal := tx("2026-03-30", -400, "internal.other")
+	// ABN AMRO only has history from mid February, so the period starts in
+	// March and this Rabobank transaction falls before it
+	early := tx("2026-01-10", 3000, "income.salary")
+	fromOwnBank := transfer("2026-02-14", 500, "other.private_transfer", "NL02RABO0123456789")
+	fromOwnBank.AccountNumber = "nl91 abna 0417 1643 00"
+
+	analysis := Analyse([]Bank{
+		{ProviderKey: "RABONL2U", Accounts: []enablenow.Account{{Id: "r1", Iban: "NL02RABO0123456789"}},
+			Transactions: []enablenow.Transaction{salary, toOwnBank, foreign, uncategorized, unsure, internal, early}},
+		{ProviderKey: "ABNANL2A", Accounts: []enablenow.Account{{Id: "a1", Iban: "NL91ABNA0417164300"}},
+			Transactions: []enablenow.Transaction{fromOwnBank}},
+	}, Options{Months: 12, Rounding: 10, MinConfidence: 0.5, Now: now})
+
+	require.Len(t, analysis.Transactions, 8)
+	byDate := map[string]Classified{}
+	var dates []string
+	for _, c := range analysis.Transactions {
+		byDate[c.Date] = c
+		dates = append(dates, c.Date)
+	}
+	// newest first
+	require.Equal(t, "2026-03-30", dates[0])
+	require.Equal(t, "2026-01-10", dates[len(dates)-1])
+
+	require.Equal(t, Classified{
+		Date: "2026-03-25", Amount: 3000, Currency: "EUR", Counterpart: "Werkgever B.V.",
+		Bank: "RABONL2U", Account: "NL02RABO0123456789",
+		Category: "income.salary", Confidence: 0.9, Credential: "income", Attribute: "salary",
+	}, byDate["2026-03-25"])
+	require.Equal(t, ExcludedOwnTransfer, byDate["2026-03-26"].Excluded)
+	require.Equal(t, ExcludedForeignCurrency, byDate["2026-03-27"].Excluded)
+	require.Equal(t, ExcludedUncategorized, byDate["2026-03-28"].Excluded)
+	require.Equal(t, ExcludedLowConfidence, byDate["2026-03-29"].Excluded)
+	require.Equal(t, ExcludedNoAttribute, byDate["2026-03-30"].Excluded)
+	require.Equal(t, ExcludedBeforePeriod, byDate["2026-01-10"].Excluded)
+	require.Equal(t, ExcludedOwnTransfer, byDate["2026-02-14"].Excluded)
+	require.Equal(t, "ABNANL2A", byDate["2026-02-14"].Bank)
+	require.Equal(t, "NL91ABNA0417164300", byDate["2026-02-14"].Account)
+	for _, c := range analysis.Transactions {
+		require.Equal(t, c.Excluded == "", c.Credential != "" && c.Attribute != "", c.Date)
+	}
+
+	// the credentials hold exactly what the transactions say is counted
+	require.Equal(t, "2026-03-01", byKey(analysis.Credentials)["income"]["periodstart"])
+	require.Equal(t, "430", byKey(analysis.Credentials)["income"]["salary"]) // 3000 over 7 months
+}
+
+// The amounts in the credentials are the sums of the counted transactions.
+func TestAnalysisAddsUpToTheCredentials(t *testing.T) {
+	fake := enablenow.NewFakeClient()
+	from, to := Window(Options{Months: 12, Now: now})
+	var banks []Bank
+	for range 2 {
+		id := fake.CreateConsent()
+		txs, err := fake.ListTransactions(t.Context(), id, from, to)
+		require.NoError(t, err)
+		accounts, err := fake.ListAccounts(t.Context(), id)
+		require.NoError(t, err)
+		banks = append(banks, Bank{ProviderKey: "bank", Accounts: accounts, Transactions: txs})
+	}
+	analysis := Analyse(banks, Options{Months: 12, Rounding: 1, Now: now})
+
+	sums := map[string]float64{}
+	for _, c := range analysis.Transactions {
+		if c.Excluded == "" {
+			sums[c.Credential+"."+c.Attribute] += c.Amount
+		}
+	}
+	require.NotEmpty(t, sums)
+	creds := byKey(analysis.Credentials)
+	for key, sum := range sums {
+		credential, attribute, _ := strings.Cut(key, ".")
+		require.Equal(t, roundAmount(sum/12, 1), creds[credential][attribute], key)
+	}
+}

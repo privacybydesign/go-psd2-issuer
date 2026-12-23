@@ -33,8 +33,36 @@ import (
 const maxRequestBodyBytes = 4096
 
 // sessionCookieName holds the session id. The cookie is HttpOnly and
-// SameSite=Lax, so it is sent along when enablenow redirects back to us.
+// SameSite=Strict: no request another site starts carries it. That includes
+// the page load when enablenow redirects back to /callback, which does not
+// need it; the API calls that page then makes are our own and do carry it.
+// Over HTTPS the name gets the __Host- prefix, so the browser only accepts
+// it from this exact host, with Secure and Path=/.
 const sessionCookieName = "psd2_issuer_session"
+
+func (state *ServerState) sessionCookieName() string {
+	if state.secureCookies {
+		return "__Host-" + sessionCookieName
+	}
+	return sessionCookieName
+}
+
+// setSessionCookie sets the session cookie, or clears it for an empty value.
+func setSessionCookie(state *ServerState, w http.ResponseWriter, value string) {
+	maxAge := int(SessionTTL.Seconds())
+	if value == "" {
+		maxAge = -1
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     state.sessionCookieName(),
+		Value:    value,
+		Path:     "/",
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   state.secureCookies,
+		SameSite: http.SameSiteStrictMode,
+	})
+}
 
 const ErrorRateLimit = "error:ratelimit"
 const ErrorInternal = "error:internal"
@@ -42,6 +70,7 @@ const ErrorBadRequest = "error:bad-request"
 const ErrorSessionNotFound = "error:session-not-found"
 const ErrorInvalidState = "error:invalid-state"
 const ErrorNotReady = "error:not-ready"
+const ErrorNotInspectable = "error:not-inspectable"
 const ErrorTooManyBanks = "error:too-many-banks"
 const ErrorNoConsent = "error:no-consent"
 
@@ -71,6 +100,8 @@ type ServerState struct {
 	staticPath string
 	// verifier is the demo verifier, nil when it is disabled.
 	verifier *Verifier
+	// providers caches the banks enablenow knows, for their names and logos.
+	providers providerCache
 }
 
 type SpaHandler struct {
@@ -151,11 +182,17 @@ func NewServer(state *ServerState, config ServerConfig) (*Server, error) {
 	router.HandleFunc("/api/session/add-bank", func(w http.ResponseWriter, r *http.Request) {
 		handleAddBank(state, w, r)
 	}).Methods(http.MethodPost)
+	router.HandleFunc("/api/session/remove-bank", func(w http.ResponseWriter, r *http.Request) {
+		handleRemoveBank(state, w, r)
+	}).Methods(http.MethodPost)
 	router.HandleFunc("/api/session/finish", func(w http.ResponseWriter, r *http.Request) {
 		handleFinish(state, w, r)
 	}).Methods(http.MethodPost)
 	router.HandleFunc("/api/session/status", func(w http.ResponseWriter, r *http.Request) {
 		handleStatus(state, w, r)
+	}).Methods(http.MethodGet)
+	router.HandleFunc("/api/session/transactions", func(w http.ResponseWriter, r *http.Request) {
+		handleTransactions(state, w, r)
 	}).Methods(http.MethodGet)
 	router.HandleFunc("/api/session/issue", func(w http.ResponseWriter, r *http.Request) {
 		handleIssue(state, w, r)
@@ -181,9 +218,16 @@ func NewServer(state *ServerState, config ServerConfig) (*Server, error) {
 	router.PathPrefix("/").Handler(SpaHandler{staticPath: staticPath, indexPath: "index.html"})
 
 	addr := fmt.Sprintf("%v:%v", config.Host, config.Port)
+	// requests that change something are only accepted from our own pages:
+	// a browser says where a request comes from (Sec-Fetch-Site, Origin)
+	csrf := http.NewCrossOriginProtection()
 	srv := &http.Server{
-		Handler: router,
+		Handler: securityHeaders(csrf.Handler(router), state),
 		Addr:    addr,
+		// a slow or oversized request cannot hold a connection
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16 << 10,
 		// fetching a year of transactions can take a while
 		WriteTimeout: 60 * time.Second,
 		ReadTimeout:  15 * time.Second,
@@ -221,7 +265,7 @@ func handleStart(state *ServerState, w http.ResponseWriter, r *http.Request) {
 	}
 
 	// a new start replaces any previous session of this browser
-	if old := sessionIdFromCookie(r); old != "" {
+	if old := sessionIdFromCookie(state, r); old != "" {
 		deleteSession(r.Context(), state, old)
 	}
 
@@ -235,21 +279,15 @@ func handleStart(state *ServerState, w http.ResponseWriter, r *http.Request) {
 	}
 	session.UserId = user.Id
 	session.ExternalUserId = user.ExternalUserId
+	// from here on the user is deleted, by the flow or else by the sweep
+	state.flow.track(session)
 	if err := state.sessionStorage.Put(session); err != nil {
 		state.flow.cleanup(r.Context(), session)
 		respondWithErr(w, http.StatusInternalServerError, ErrorInternal, "failed to store session", err, "endpoint", endpoint)
 		return
 	}
 
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    session.Id,
-		Path:     "/",
-		MaxAge:   int(SessionTTL.Seconds()),
-		HttpOnly: true,
-		Secure:   state.secureCookies,
-		SameSite: http.SameSiteLaxMode,
-	})
+	setSessionCookie(state, w, session.Id)
 
 	writeJson(w, http.StatusOK, StartResponse{Url: consentURL(state, session)})
 }
@@ -283,11 +321,22 @@ func handleAddBank(state *ServerState, w http.ResponseWriter, r *http.Request) {
 	writeJson(w, http.StatusOK, StartResponse{Url: consentURL(state, session)})
 }
 
+type FinishPayload struct {
+	// Inspect asks to keep the classified transactions with the session, so
+	// the user can see how each of them was counted.
+	Inspect bool `json:"inspect,omitempty"`
+}
+
 // handleFinish ends connecting banks and starts fetching the transactions.
 func handleFinish(state *ServerState, w http.ResponseWriter, r *http.Request) {
 	endpoint := r.URL.Path
 	ip := getIpAddressForRequest(r, state.trustedProxies)
 	logReceivedRequest(r, ip)
+
+	var body FinishPayload
+	if !readJson(w, r, &body) {
+		return
+	}
 
 	session, ok := sessionFromRequest(state, w, r)
 	if !ok {
@@ -295,7 +344,7 @@ func handleFinish(state *ServerState, w http.ResponseWriter, r *http.Request) {
 	}
 	// finishing twice (e.g. a double click) is fine
 	if session.Status != StatusAwaitingConsent {
-		writeJson(w, http.StatusOK, statusResponse(session))
+		writeJson(w, http.StatusOK, statusResponse(r.Context(), state, session))
 		return
 	}
 	if len(session.Consents) == 0 {
@@ -303,13 +352,14 @@ func handleFinish(state *ServerState, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	session.Inspect = body.Inspect
 	session.setStatus(StatusAwaitingTransactions, time.Now())
 	if err := state.sessionStorage.Put(session); err != nil {
 		respondWithErr(w, http.StatusInternalServerError, ErrorInternal, "failed to store session", err, "endpoint", endpoint)
 		return
 	}
-	slog.Info("done connecting banks", "banks", len(session.Consents))
-	writeJson(w, http.StatusOK, statusResponse(session))
+	slog.Info("done connecting banks", "banks", len(session.Consents), "inspect", session.Inspect)
+	writeJson(w, http.StatusOK, statusResponse(r.Context(), state, session))
 }
 
 type ConsentPayload struct {
@@ -342,7 +392,7 @@ func handleConsent(state *ServerState, w http.ResponseWriter, r *http.Request) {
 
 	// the same consent may be posted twice (e.g. a page reload)
 	if session.hasConsent(body.ConsentId) {
-		writeJson(w, http.StatusOK, statusResponse(session))
+		writeJson(w, http.StatusOK, statusResponse(r.Context(), state, session))
 		return
 	}
 	if session.Status != StatusAwaitingConsent {
@@ -368,7 +418,7 @@ func handleConsent(state *ServerState, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slog.Info("consent received", "consent", logging.MaskIdentifier(body.ConsentId))
-	writeJson(w, http.StatusOK, statusResponse(session))
+	writeJson(w, http.StatusOK, statusResponse(r.Context(), state, session))
 }
 
 type StatusResponse struct {
@@ -379,32 +429,93 @@ type StatusResponse struct {
 	// Credentials holds the computed values once the status is ready, so
 	// the user can review them before adding them to Yivi.
 	Credentials []credentials.Credential `json:"credentials,omitempty"`
+	// Inspect is set when the user chose to inspect the transactions; once
+	// the status is ready they are at GET /api/session/transactions.
+	Inspect bool `json:"inspect,omitempty"`
 }
 
 // BankStatus is a connected bank as shown to the user.
 type BankStatus struct {
+	// Id identifies the bank within the session, for remove-bank.
+	Id int `json:"id"`
 	// Provider is the enablenow provider key, e.g. RABONL2U.
 	Provider string `json:"provider"`
+	// Name and LogoUrl are how enablenow presents the bank; empty when the
+	// list of banks is not available.
+	Name    string `json:"name,omitempty"`
+	LogoUrl string `json:"logo_url,omitempty"`
 	// Status is pending, ready or failed.
 	Status string `json:"status"`
 }
 
-func statusResponse(s *Session) StatusResponse {
-	response := StatusResponse{Status: s.Status, Error: s.Error, Credentials: s.Credentials}
-	for _, c := range s.Consents {
+func statusResponse(ctx context.Context, state *ServerState, s *Session) StatusResponse {
+	return StatusResponse{Status: s.Status, Error: s.Error, Credentials: s.Credentials, Inspect: s.Inspect, Banks: bankStatuses(ctx, state, s)}
+}
+
+func bankStatuses(ctx context.Context, state *ServerState, s *Session) []BankStatus {
+	var banks []BankStatus
+	for i, c := range s.Consents {
 		// a bank that was connected again is shown once
 		if c.Status == ConsentReplaced {
 			continue
 		}
-		response.Banks = append(response.Banks, BankStatus{Provider: c.ProviderKey, Status: c.Status})
+		bank := BankStatus{Id: i, Provider: c.ProviderKey, Status: c.Status}
+		if provider, ok := state.providers.get(ctx, state.enablenow, c.ProviderKey); ok {
+			bank.Name = provider.Name
+			bank.LogoUrl = safeLogoURL(provider.LogoUrl)
+		}
+		banks = append(banks, bank)
 	}
-	return response
+	return banks
+}
+
+type RemoveBankPayload struct {
+	// Bank is the id of the bank in the status response.
+	Bank int `json:"bank"`
+}
+
+// handleRemoveBank withdraws the consent of one connected bank: it is deleted
+// at enablenow, with its bank data, and leaves the session.
+func handleRemoveBank(state *ServerState, w http.ResponseWriter, r *http.Request) {
+	endpoint := r.URL.Path
+	ip := getIpAddressForRequest(r, state.trustedProxies)
+	logReceivedRequest(r, ip)
+
+	var body RemoveBankPayload
+	if !readJson(w, r, &body) {
+		return
+	}
+	session, ok := sessionFromRequest(state, w, r)
+	if !ok {
+		return
+	}
+	if session.Status != StatusAwaitingConsent {
+		respondWithErr(w, http.StatusConflict, ErrorInvalidState, "session is done connecting banks", nil, "endpoint", endpoint, "status", session.Status)
+		return
+	}
+	if body.Bank < 0 || body.Bank >= len(session.Consents) {
+		respondWithErr(w, http.StatusBadRequest, ErrorBadRequest, "unknown bank", nil, "endpoint", endpoint)
+		return
+	}
+
+	consent := session.Consents[body.Bank]
+	if err := state.enablenow.DeleteConsent(r.Context(), consent.Id); err != nil && !enablenow.IsNotFound(err) {
+		respondWithErr(w, http.StatusBadGateway, ErrorEnablenow, "failed to delete consent", err, "endpoint", endpoint)
+		return
+	}
+	session.Consents = slices.Delete(session.Consents, body.Bank, body.Bank+1)
+	if err := state.sessionStorage.Put(session); err != nil {
+		respondWithErr(w, http.StatusInternalServerError, ErrorInternal, "failed to store session", err, "endpoint", endpoint)
+		return
+	}
+	slog.Info("consent withdrawn", "consent", logging.MaskIdentifier(consent.Id), "provider", consent.ProviderKey)
+	writeJson(w, http.StatusOK, statusResponse(r.Context(), state, session))
 }
 
 // handleStatus advances the session as far as possible and reports where it is.
 func handleStatus(state *ServerState, w http.ResponseWriter, r *http.Request) {
 	endpoint := r.URL.Path
-	id := sessionIdFromCookie(r)
+	id := sessionIdFromCookie(state, r)
 	if id == "" {
 		respondWithErr(w, http.StatusNotFound, ErrorSessionNotFound, "no session cookie", nil, "endpoint", endpoint)
 		return
@@ -420,7 +531,39 @@ func handleStatus(state *ServerState, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJson(w, http.StatusOK, statusResponse(session))
+	writeJson(w, http.StatusOK, statusResponse(r.Context(), state, session))
+}
+
+type TransactionsResponse struct {
+	// Transactions lists every transaction of the analysed period, newest
+	// first, with its E1 category and how it was counted.
+	Transactions []credentials.Classified `json:"transactions"`
+	// Banks holds the names and logos of the banks the transactions are at.
+	Banks []BankStatus `json:"banks,omitempty"`
+}
+
+// handleTransactions returns the classified transactions of a session whose
+// user chose to inspect them.
+func handleTransactions(state *ServerState, w http.ResponseWriter, r *http.Request) {
+	endpoint := r.URL.Path
+	session, ok := sessionFromRequest(state, w, r)
+	if !ok {
+		return
+	}
+	if !session.Inspect {
+		respondWithErr(w, http.StatusNotFound, ErrorNotInspectable, "transactions were not kept for this session", nil, "endpoint", endpoint)
+		return
+	}
+	if session.Status != StatusReady {
+		respondWithErr(w, http.StatusConflict, ErrorNotReady, "session is not ready", nil, "endpoint", endpoint, "status", session.Status)
+		return
+	}
+	transactions := session.Transactions
+	if transactions == nil {
+		transactions = []credentials.Classified{}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJson(w, http.StatusOK, TransactionsResponse{Transactions: transactions, Banks: bankStatuses(r.Context(), state, session)})
 }
 
 type IssuePayload struct {
@@ -477,18 +620,10 @@ func handleIssue(state *ServerState, w http.ResponseWriter, r *http.Request) {
 
 // handleDelete forgets the session and deletes its enablenow user.
 func handleDelete(state *ServerState, w http.ResponseWriter, r *http.Request) {
-	if id := sessionIdFromCookie(r); id != "" {
+	if id := sessionIdFromCookie(state, r); id != "" {
 		deleteSession(r.Context(), state, id)
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		HttpOnly: true,
-		Secure:   state.secureCookies,
-		SameSite: http.SameSiteLaxMode,
-	})
+	setSessionCookie(state, w, "")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -509,8 +644,8 @@ func deleteSession(ctx context.Context, state *ServerState, id string) {
 
 // -----------------------------------------------------------------------------------
 
-func sessionIdFromCookie(r *http.Request) string {
-	cookie, err := r.Cookie(sessionCookieName)
+func sessionIdFromCookie(state *ServerState, r *http.Request) string {
+	cookie, err := r.Cookie(state.sessionCookieName())
 	if err != nil {
 		return ""
 	}
@@ -521,7 +656,7 @@ func sessionIdFromCookie(r *http.Request) string {
 // error response and returning false when there is none.
 func sessionFromRequest(state *ServerState, w http.ResponseWriter, r *http.Request) (*Session, bool) {
 	endpoint := r.URL.Path
-	id := sessionIdFromCookie(r)
+	id := sessionIdFromCookie(state, r)
 	if id == "" {
 		respondWithErr(w, http.StatusNotFound, ErrorSessionNotFound, "no session cookie", nil, "endpoint", endpoint)
 		return nil, false

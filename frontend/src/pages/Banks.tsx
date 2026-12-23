@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { addBank, ApiError, deleteSession, finishConnecting, getStatus } from '../api';
+import { addBank, ApiError, deleteSession, finishConnecting, getStatus, removeBank } from '../api';
 import { Alert, BankList, Page } from '../components';
 import { BankStatus, MAX_BANKS } from '../types';
 
@@ -12,6 +12,7 @@ export default function BanksPage() {
   const location = useLocation();
   const { t, i18n } = useTranslation();
   const [banks, setBanks] = useState<BankStatus[] | undefined>();
+  const [inspect, setInspect] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | undefined>();
   // set by the callback page when the last bank was not connected
@@ -52,7 +53,7 @@ export default function BanksPage() {
 
   const continueToAnalysis = () =>
     run(async () => {
-      await finishConnecting();
+      await finishConnecting(inspect);
       navigate(`/${i18n.language}/progress`, { replace: true });
     });
 
@@ -60,6 +61,19 @@ export default function BanksPage() {
     await deleteSession().catch(() => undefined);
     navigate(`/${i18n.language}`);
   };
+
+  // withdraw the consent of one bank; without banks there is no session left
+  const remove = (bank: BankStatus) =>
+    run(async () => {
+      if (banks && banks.length <= 1) {
+        await deleteSession();
+        navigate(`/${i18n.language}`);
+        return;
+      }
+      const response = await removeBank(bank.id);
+      setBanks(response.banks ?? []);
+      setBusy(false);
+    });
 
   const canAdd = banks !== undefined && banks.length < MAX_BANKS;
 
@@ -80,7 +94,7 @@ export default function BanksPage() {
       {notConnected && <Alert kind="danger">{t('banks_not_connected')}</Alert>}
       {errorMessage && <Alert kind="danger">{errorMessage}</Alert>}
       <p>{t('banks_explanation')}</p>
-      {banks && <BankList banks={banks} />}
+      {banks && <BankList banks={banks} onRemove={remove} disabled={busy} />}
       {canAdd ? (
         <button type="button" id="add-bank-button" className="secondary" onClick={connectAnother} disabled={busy}>
           {t('banks_add')}
@@ -88,6 +102,14 @@ export default function BanksPage() {
       ) : (
         banks && <p className="privacy-note">{t('banks_max', { max: MAX_BANKS })}</p>
       )}
+      <p className="privacy-note">{t('banks_withdraw_note')}</p>
+      <label className="inspect-choice">
+        <input type="checkbox" checked={inspect} onChange={(e) => setInspect(e.target.checked)} disabled={busy} />
+        <span>
+          {t('banks_inspect')}
+          <span className="privacy-note">{t('banks_inspect_note')}</span>
+        </span>
+      </label>
     </Page>
   );
 }

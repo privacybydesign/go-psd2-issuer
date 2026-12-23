@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"psd2-issuer/credentials"
@@ -57,7 +56,7 @@ type SessionConsent struct {
 }
 
 // SessionTTL bounds how long a session, including the computed credential
-// values, is kept.
+// values and the transactions a user chose to inspect, is kept.
 const SessionTTL = 30 * time.Minute
 
 var ErrSessionNotFound = errors.New("session not found")
@@ -71,12 +70,20 @@ type Session struct {
 	Error  string `json:"error,omitempty"`
 	// UserId is the enablenow user all consents of the session are linked
 	// to, so the banks can be categorized together.
-	UserId         string                   `json:"user_id,omitempty"`
-	ExternalUserId string                   `json:"external_user_id,omitempty"`
-	Consents       []SessionConsent         `json:"consents,omitempty"`
-	JobId          string                   `json:"job_id,omitempty"`
-	Credentials    []credentials.Credential `json:"credentials,omitempty"`
-	CreatedAt      time.Time                `json:"created_at"`
+	UserId         string           `json:"user_id,omitempty"`
+	ExternalUserId string           `json:"external_user_id,omitempty"`
+	Consents       []SessionConsent `json:"consents,omitempty"`
+	JobId          string           `json:"job_id,omitempty"`
+	// PriorJobIds are the jobs the user had before the session started
+	// categorizing several banks; they are not waited for.
+	PriorJobIds []string                 `json:"prior_job_ids,omitempty"`
+	Credentials []credentials.Credential `json:"credentials,omitempty"`
+	// Inspect is set when the user chose to see how the transactions were
+	// classified. Only then Transactions is kept, for as long as the session
+	// lives; without it no transaction is ever stored here.
+	Inspect      bool                     `json:"inspect,omitempty"`
+	Transactions []credentials.Classified `json:"transactions,omitempty"`
+	CreatedAt    time.Time                `json:"created_at"`
 	// StepStartedAt is when the current status was entered, used to time
 	// out flows that never complete.
 	StepStartedAt time.Time `json:"step_started_at"`
@@ -135,6 +142,14 @@ type SessionStorage interface {
 	Get(id string) (*Session, error)
 	Put(session *Session) error
 	Delete(id string) error
+
+	// TrackUser remembers an enablenow user that has to be deleted at the
+	// deadline at the latest, so a session that is abandoned leaves no bank
+	// connection behind. UntrackUser forgets it once it is deleted.
+	TrackUser(userId string, deadline time.Time) error
+	UntrackUser(userId string) error
+	// DueUsers returns the tracked users whose deadline has passed.
+	DueUsers(now time.Time) ([]string, error)
 }
 
 // ------------------------------------------------------------------------------
@@ -142,6 +157,7 @@ type SessionStorage interface {
 type InMemorySessionStorage struct {
 	mutex    sync.Mutex
 	sessions map[string]inMemorySession
+	users    map[string]time.Time
 	now      func() time.Time
 }
 
@@ -151,26 +167,22 @@ type inMemorySession struct {
 }
 
 func NewInMemorySessionStorage() *InMemorySessionStorage {
-	return &InMemorySessionStorage{sessions: map[string]inMemorySession{}, now: time.Now}
+	return &InMemorySessionStorage{sessions: map[string]inMemorySession{}, users: map[string]time.Time{}, now: time.Now}
 }
 
 func (s *InMemorySessionStorage) Get(id string) (*Session, error) {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
-	entry, ok := s.sessions[id]
+	entry, ok := s.sessions[storageKey(id)]
 	if !ok || s.now().After(entry.expiry) {
-		delete(s.sessions, id)
+		delete(s.sessions, storageKey(id))
 		return nil, ErrSessionNotFound
 	}
-	var session Session
-	if err := json.Unmarshal(entry.data, &session); err != nil {
-		return nil, err
-	}
-	return &session, nil
+	return openSession(id, entry.data)
 }
 
 func (s *InMemorySessionStorage) Put(session *Session) error {
-	data, err := json.Marshal(session)
+	data, err := sealSession(session)
 	if err != nil {
 		return err
 	}
@@ -183,15 +195,41 @@ func (s *InMemorySessionStorage) Put(session *Session) error {
 			delete(s.sessions, id)
 		}
 	}
-	s.sessions[session.Id] = inMemorySession{data: data, expiry: session.CreatedAt.Add(SessionTTL)}
+	s.sessions[storageKey(session.Id)] = inMemorySession{data: data, expiry: session.CreatedAt.Add(SessionTTL)}
 	return nil
 }
 
 func (s *InMemorySessionStorage) Delete(id string) error {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
-	delete(s.sessions, id)
+	delete(s.sessions, storageKey(id))
 	return nil
+}
+
+func (s *InMemorySessionStorage) TrackUser(userId string, deadline time.Time) error {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	s.users[userId] = deadline
+	return nil
+}
+
+func (s *InMemorySessionStorage) UntrackUser(userId string) error {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	delete(s.users, userId)
+	return nil
+}
+
+func (s *InMemorySessionStorage) DueUsers(now time.Time) ([]string, error) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	var due []string
+	for userId, deadline := range s.users {
+		if !deadline.After(now) {
+			due = append(due, userId)
+		}
+	}
+	return due, nil
 }
 
 // ------------------------------------------------------------------------------
@@ -205,8 +243,9 @@ func NewRedisSessionStorage(client *redis.Client, namespace string) *RedisSessio
 	return &RedisSessionStorage{client: client, namespace: namespace}
 }
 
+// key is where a session is stored: under a hash of its id, never the id.
 func (s *RedisSessionStorage) key(id string) string {
-	return fmt.Sprintf("%s:session:%s", s.namespace, id)
+	return fmt.Sprintf("%s:session:%s", s.namespace, storageKey(id))
 }
 
 func (s *RedisSessionStorage) Get(id string) (*Session, error) {
@@ -217,15 +256,11 @@ func (s *RedisSessionStorage) Get(id string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	var session Session
-	if err := json.Unmarshal(data, &session); err != nil {
-		return nil, err
-	}
-	return &session, nil
+	return openSession(id, data)
 }
 
 func (s *RedisSessionStorage) Put(session *Session) error {
-	data, err := json.Marshal(session)
+	data, err := sealSession(session)
 	if err != nil {
 		return err
 	}
@@ -238,4 +273,23 @@ func (s *RedisSessionStorage) Put(session *Session) error {
 
 func (s *RedisSessionStorage) Delete(id string) error {
 	return s.client.Del(context.Background(), s.key(id)).Err()
+}
+
+// usersKey is a sorted set of enablenow user ids, scored by their deadline.
+func (s *RedisSessionStorage) usersKey() string {
+	return fmt.Sprintf("%s:users-to-delete", s.namespace)
+}
+
+func (s *RedisSessionStorage) TrackUser(userId string, deadline time.Time) error {
+	return s.client.ZAdd(context.Background(), s.usersKey(), redis.Z{Score: float64(deadline.Unix()), Member: userId}).Err()
+}
+
+func (s *RedisSessionStorage) UntrackUser(userId string) error {
+	return s.client.ZRem(context.Background(), s.usersKey(), userId).Err()
+}
+
+func (s *RedisSessionStorage) DueUsers(now time.Time) ([]string, error) {
+	return s.client.ZRangeArgs(context.Background(), redis.ZRangeArgs{
+		Key: s.usersKey(), ByScore: true, Start: "-inf", Stop: fmt.Sprint(now.Unix()),
+	}).Result()
 }
